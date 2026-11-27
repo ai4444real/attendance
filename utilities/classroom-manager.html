@@ -599,6 +599,7 @@
                 <div class="events-filters">
                     <input type="text" id="eventSearch" placeholder="Cerca evento..." oninput="filterEvents()">
                     <button onclick="exportEventsCSV()" class="btn btn-secondary">Export CSV</button>
+                    <button onclick="exportEventsXLSX()" class="btn btn-secondary">Scarica Excel (.xlsx)</button>
                 </div>
             </div>
 
@@ -629,6 +630,7 @@
 
     </div>
 
+    <script src="/utilities/static/xlsx.mini.min.js"></script>
     <script src="/utilities/static/app.js"></script>
 </body>
 </html>

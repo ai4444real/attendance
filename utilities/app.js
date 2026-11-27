@@ -910,18 +910,10 @@ function filterEvents() {
 /**
  * Esporta eventi in CSV
  */
-function exportEventsCSV() {
-    if (state.events.length === 0) {
-        alert('Nessun evento da esportare.');
-        return;
-    }
-
-    // Intestazioni CSV
-    const headers = ['calendarId', 'calendarName', 'eventId', 'summary', 'start', 'end', 'status', 'description', 'htmlLink'];
-
-    // Converti eventi in righe CSV
-    const rows = state.events.map(event => {
-        return [
+function getEventExportRows() {
+    return [
+        ['calendarId', 'calendarName', 'eventId', 'summary', 'start', 'end', 'status', 'description', 'htmlLink'],
+        ...state.events.map(event => [
             event.calendarId || '',
             event.calendarName || '',
             event.id || '',
@@ -929,12 +921,42 @@ function exportEventsCSV() {
             formatDateTime(event.start?.dateTime, event.start?.date),
             formatDateTime(event.end?.dateTime, event.end?.date),
             event.status || '',
-            (event.description || '').replace(/\n/g, ' '),
+            event.description || '',
             event.htmlLink || ''
-        ].map(field => {
-            // Escape virgole e virgolette
-            const str = String(field);
-            if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+        ])
+    ];
+}
+
+function exportEventsXLSX() {
+    if (state.events.length === 0) {
+        alert('Nessun evento da esportare.');
+        return;
+    }
+
+    const xlsx = window.XLSX;
+    if (!xlsx) {
+        alert('Impossibile caricare il componente per esportare in Excel. Ricarica la pagina e riprova.');
+        return;
+    }
+
+    const workbook = xlsx.utils.book_new();
+    const sheet = xlsx.utils.aoa_to_sheet(getEventExportRows());
+    xlsx.utils.book_append_sheet(workbook, sheet, 'Eventi');
+    xlsx.writeFileXLSX(workbook, `events_${new Date().toISOString().split('T')[0]}.xlsx`);
+}
+
+function exportEventsCSV() {
+    if (state.events.length === 0) {
+        alert('Nessun evento da esportare.');
+        return;
+    }
+
+    const rows = getEventExportRows().map((row, rowIndex) => {
+        return row.map((field, columnIndex) => {
+            const str = rowIndex > 0 && columnIndex === 7
+                ? String(field).replace(/\r\n|\r|\n/g, ' ')
+                : String(field);
+            if (/[",\r\n]/.test(str)) {
                 return '"' + str.replace(/"/g, '""') + '"';
             }
             return str;
@@ -942,7 +964,7 @@ function exportEventsCSV() {
     });
 
     // Combina intestazioni e righe
-    const csv = [headers.join(','), ...rows].join('\n');
+    const csv = rows.join('\n');
 
     // Download file
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
