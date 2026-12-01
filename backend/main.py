@@ -918,8 +918,10 @@ def utilities_classroom_calendar(request: Request, calendar_id: str = "", event_
 
 
 @app.get(classroom_calendar.SHEET_URL + "/oauth/start", include_in_schema=False)
-def utilities_classroom_calendar_oauth_start(request: Request):
-    return classroom_calendar.start_oauth(request)
+def utilities_classroom_calendar_oauth_start(
+    request: Request, classroom: bool = False, calendar_id: str = "", event_id: str = "",
+):
+    return classroom_calendar.start_oauth(request, classroom=classroom, calendar_id=calendar_id, event_id=event_id)
 
 
 @app.get(classroom_calendar.SHEET_URL + "/oauth/callback", include_in_schema=False)
@@ -961,6 +963,32 @@ def utilities_classroom_calendar_create(
     return _render_classroom_calendar(request, {"calendar_id": calendar_id}, notice=result)
 
 
+@app.post(classroom_calendar.EVENT_URL + "/publish", include_in_schema=False)
+def utilities_classroom_calendar_publish(
+    request: Request,
+    calendar_id: str = Form(...),
+    event_id: str = Form(...),
+    course_id: str = Form(...),
+    form_token: str = Form(""),
+):
+    classroom_calendar.require_user(request)
+    values = {"calendar_id": calendar_id, "lookup_id": event_id, "course_id": course_id}
+    try:
+        event = classroom_calendar.load_event(request, calendar_id, event_id)
+        values.update(classroom_calendar.event_fields(event))
+        material, created = classroom_calendar.publish_material(request, event, course_id, form_token)
+    except HTTPException as exc:
+        return _render_classroom_calendar(
+            request, values, f'<p role="alert">{escape(str(exc.detail))}</p>', exc.status_code,
+        )
+    status = "Materiale pubblicato" if created else "Materiale già presente nell’argomento"
+    result = f'<p role="status">{status} · ID <code>{escape(material["id"])}</code></p>'
+    link = material.get("alternateLink", "")
+    if link.startswith("https://classroom.google.com/"):
+        result += f'<p><a href="{escape(link)}">Apri il materiale in Google Classroom</a></p>'
+    return _render_classroom_calendar(request, values, notice=result)
+
+
 def _render_classroom_calendar(
     request: Request, values: dict[str, str] | None = None, notice: str = "", status: int = 200,
 ) -> HTMLResponse:
@@ -974,20 +1002,30 @@ def _render_classroom_calendar(
     )
     fields = values or {}
     options = []
+    course_options = []
+    matching_courses = set()
     try:
         header, *courses = reader.read_values()
         headers = [str(value).strip().lower() for value in header]
         key_index, calendar_index = headers.index("target_key"), headers.index("calendar_id")
+        course_index = headers.index("classroom_course_id") if "classroom_course_id" in headers else None
         for course in courses:
-            if len(course) <= max(key_index, calendar_index):
+            if key_index >= len(course):
                 continue
             key = str(course[key_index]).strip()
-            calendar = str(course[calendar_index]).strip()
-            if not key or not calendar:
+            if not key:
                 continue
-            if values is None and key.casefold() == "rosso":
-                fields["calendar_id"] = calendar
-            options.append(f'<option value="{escape(calendar)}">{escape(key)}</option>')
+            calendar = str(course[calendar_index]).strip() if calendar_index < len(course) else ""
+            if calendar:
+                if values is None and key.casefold() == "rosso":
+                    fields["calendar_id"] = calendar
+                options.append(f'<option value="{escape(calendar)}">{escape(key)}</option>')
+            if course_index is not None and course_index < len(course):
+                course_id = str(course[course_index]).strip()
+                if course_id:
+                    course_options.append(f'<option value="{escape(course_id)}">{escape(key)}</option>')
+                    if calendar and calendar == fields.get("calendar_id", "").strip():
+                        matching_courses.add(course_id)
     except Exception as exc:
         logging.getLogger(__name__).warning("Calendar course list unavailable (%s)", type(exc).__name__)
     catalog_message = (
@@ -998,6 +1036,35 @@ def _render_classroom_calendar(
     editing = bool(fields.get("event_id"))
     event_label = "Salva modifiche" if editing else "Crea evento"
     calendar_value = escape(fields.get("calendar_id", ""))
+    publish_form = ""
+    if editing and session:
+        if session.can_publish:
+            default_course = next(iter(matching_courses)) if len(matching_courses) == 1 else ""
+            publish_form = f"""
+                <form class="calendar-form" method="post" action="{classroom_calendar.EVENT_URL}/publish">
+                    <input type="hidden" name="form_token" value="{escape(session.form_token)}">
+                    <input type="hidden" name="calendar_id" value="{calendar_value}">
+                    <input type="hidden" name="event_id" value="{escape(fields['event_id'])}">
+                    <label>Corso Classroom
+                        <input name="course_id" list="classroom-courses" required inputmode="numeric"
+                               value="{escape(fields.get('course_id', default_course))}">
+                        <datalist id="classroom-courses">{"".join(course_options)}</datalist>
+                    </label>
+                    <button type="submit">Pubblica materiale</button>
+                </form>
+            """
+        else:
+            classroom_oauth_url = oauth_url + "?" + urlencode({
+                "classroom": "true", "calendar_id": fields["calendar_id"], "event_id": fields["event_id"],
+            })
+            publish_form = f'<p><a href="{escape(classroom_oauth_url)}">Autorizza Google Classroom</a></p>'
+        publish_form = f"""
+            <section>
+                <h2>Pubblica materiale</h2>
+                <p>Usa titolo e descrizione salvati in Calendar. Il titolo diventa anche il nome dell’argomento.</p>
+                {publish_form}
+            </section>
+        """
     form = f"""
         <style>
             .calendar-form {{ display: grid; gap: 12px; max-width: 660px; }}
@@ -1040,6 +1107,7 @@ def _render_classroom_calendar(
             <button type="submit" {"" if connected else "disabled"}>{event_label}</button>
             {f'<a href="{classroom_calendar.EVENT_URL}">Nuovo evento</a>' if editing else ''}
         </form>
+        {publish_form}
     """
     return HTMLResponse(
         render_module_shell("Crea evento Google Calendar", "Orari in Europe/Zurich.", form),

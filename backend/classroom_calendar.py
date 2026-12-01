@@ -9,7 +9,7 @@ import os
 import re
 import secrets
 import time
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -20,8 +20,13 @@ from fastapi.responses import RedirectResponse
 SHEET_URL = "/utilities/internal-tools/classroom-sheet"
 EVENT_URL = SHEET_URL + "/calendar"
 SCOPE = "https://www.googleapis.com/auth/calendar.events"
+CLASSROOM_SCOPES = frozenset({
+    "https://www.googleapis.com/auth/classroom.topics",
+    "https://www.googleapis.com/auth/classroom.courseworkmaterials",
+})
 STATE_COOKIE = "rebekko_calendar_oauth_state"
 VERIFIER_COOKIE = "rebekko_calendar_oauth_verifier"
+RETURN_COOKIE = "rebekko_calendar_oauth_return"
 SESSION_COOKIE = "rebekko_calendar_session"
 EVENT_ZONE = ZoneInfo("Europe/Zurich")
 
@@ -32,6 +37,11 @@ class CalendarSession:
     access_token: str
     expires_at: float
     form_token: str
+    scopes: frozenset[str] = frozenset()
+
+    @property
+    def can_publish(self) -> bool:
+        return CLASSROOM_SCOPES <= self.scopes
 
 
 _sessions: dict[str, CalendarSession] = {}
@@ -65,7 +75,7 @@ def calendar_session(request: Request) -> CalendarSession | None:
     return session if session and session.email == email else None
 
 
-def start_oauth(request: Request) -> RedirectResponse:
+def start_oauth(request: Request, *, classroom: bool = False, calendar_id: str = "", event_id: str = "") -> RedirectResponse:
     email = require_user(request)
     client_id, _, redirect_uri = oauth_settings()
     state = secrets.token_urlsafe(32)
@@ -75,7 +85,7 @@ def start_oauth(request: Request) -> RedirectResponse:
         "client_id": client_id,
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": SCOPE,
+        "scope": " ".join((SCOPE, *sorted(CLASSROOM_SCOPES))) if classroom else SCOPE,
         "state": state,
         "code_challenge": challenge,
         "code_challenge_method": "S256",
@@ -84,7 +94,8 @@ def start_oauth(request: Request) -> RedirectResponse:
     })
     response = RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + params, 303)
     response.headers["Cache-Control"] = "no-store"
-    for name, value in ((STATE_COOKIE, state), (VERIFIER_COOKIE, verifier)):
+    return_query = urlencode({"calendar_id": calendar_id, "event_id": event_id}) if calendar_id and event_id else ""
+    for name, value in ((STATE_COOKIE, state), (VERIFIER_COOKIE, verifier), (RETURN_COOKIE, return_query)):
         response.set_cookie(name, value, max_age=600, path=SHEET_URL, httponly=True,
                             samesite="lax", secure=redirect_uri.startswith("https://"))
     return response
@@ -113,7 +124,8 @@ def finish_oauth(request: Request, code: str, state: str) -> RedirectResponse:
         token = token_response.json()
     except (httpx.HTTPError, ValueError):
         raise HTTPException(502, "Impossibile completare il collegamento a Google Calendar.") from None
-    if not token.get("access_token") or SCOPE not in token.get("scope", "").split():
+    scopes = frozenset(token.get("scope", "").split())
+    if not token.get("access_token") or SCOPE not in scopes:
         raise HTTPException(403, "Consenti a Rebekko di gestire gli eventi Calendar.")
     now = time.monotonic()
     for key, session in list(_sessions.items()):
@@ -122,11 +134,16 @@ def finish_oauth(request: Request, code: str, state: str) -> RedirectResponse:
     _sessions.pop(request.cookies.get(SESSION_COOKIE, ""), None)
     key = secrets.token_urlsafe(32)
     lifetime = min(int(token["expires_in"]), 3600)
-    _sessions[key] = CalendarSession(email, token["access_token"], now + lifetime, secrets.token_urlsafe(32))
-    response = RedirectResponse(EVENT_URL, 303)
+    _sessions[key] = CalendarSession(email, token["access_token"], now + lifetime, secrets.token_urlsafe(32), scopes)
+    return_fields = parse_qs(request.cookies.get(RETURN_COOKIE, ""))
+    return_query = urlencode({
+        field: return_fields[field][0] for field in ("calendar_id", "event_id") if field in return_fields
+    })
+    response = RedirectResponse(EVENT_URL + ("?" + return_query if return_query else ""), 303)
     response.headers["Cache-Control"] = "no-store"
     response.delete_cookie(STATE_COOKIE, path=SHEET_URL)
     response.delete_cookie(VERIFIER_COOKIE, path=SHEET_URL)
+    response.delete_cookie(RETURN_COOKIE, path=SHEET_URL)
     response.set_cookie(SESSION_COOKIE, key, max_age=lifetime, path=SHEET_URL, httponly=True,
                         samesite="lax", secure=redirect_uri.startswith("https://"))
     return response
@@ -145,14 +162,16 @@ def _event_url(calendar_id: str, event_id: str) -> str:
     return _events_url(calendar_id) + "/" + event_id
 
 
-def _google_event(session: CalendarSession, method: str, url: str, *, etag: str = "", **kwargs) -> dict:
+def _google_request(
+    session: CalendarSession, method: str, url: str, *, etag: str = "", service: str = "Calendar", **kwargs,
+) -> dict:
     headers = {"Authorization": f"Bearer {session.access_token}"}
     if etag:
         headers["If-Match"] = etag
     try:
         response = httpx.request(method, url, headers=headers, timeout=15, **kwargs)
     except httpx.RequestError:
-        raise HTTPException(502, "Google Calendar non ha risposto.") from None
+        raise HTTPException(502, f"Google {service} non ha risposto.") from None
     if response.status_code == 412:
         raise HTTPException(412, "L’evento è cambiato. Ricaricalo prima di salvare.")
     if response.is_error:
@@ -160,7 +179,7 @@ def _google_event(session: CalendarSession, method: str, url: str, *, etag: str 
             message = response.json().get("error", {}).get("message")
         except ValueError:
             message = None
-        raise HTTPException(response.status_code, message or "Google Calendar ha rifiutato la richiesta.")
+        raise HTTPException(response.status_code, message or f"Google {service} ha rifiutato la richiesta.")
     return response.json()
 
 
@@ -169,12 +188,12 @@ def load_event(request: Request, calendar_id: str, event_id: str) -> dict:
     if not session:
         raise HTTPException(401, "Collega Google Calendar prima di caricare un evento.")
     if "@" in event_id:
-        result = _google_event(session, "GET", _events_url(calendar_id), params={"iCalUID": event_id})
+        result = _google_request(session, "GET", _events_url(calendar_id), params={"iCalUID": event_id})
         matches = result.get("items", [])
         if len(matches) != 1 or result.get("nextPageToken"):
             raise HTTPException(404, "Il riferimento iCalendar non identifica un singolo evento.")
         return matches[0]
-    return _google_event(session, "GET", _event_url(calendar_id, event_id))
+    return _google_request(session, "GET", _event_url(calendar_id, event_id))
 
 
 def event_fields(event: dict) -> dict[str, str]:
@@ -231,6 +250,51 @@ def save_event(
                 "timeZone": EVENT_ZONE.key,
             }
     if event_id:
-        return _google_event(session, "PATCH", _event_url(calendar_id, event_id), etag=etag,
-                             params=params, json=payload)
-    return _google_event(session, "POST", _events_url(calendar_id), params=params, json=payload)
+        return _google_request(session, "PATCH", _event_url(calendar_id, event_id), etag=etag,
+                               params=params, json=payload)
+    return _google_request(session, "POST", _events_url(calendar_id), params=params, json=payload)
+
+
+def _classroom_items(session: CalendarSession, url: str, key: str):
+    params = {}
+    while True:
+        page = _google_request(session, "GET", url, service="Classroom", params=params)
+        yield from page.get(key, [])
+        if not page.get("nextPageToken"):
+            break
+        params = {"pageToken": page["nextPageToken"]}
+
+
+def publish_material(
+    request: Request, event: dict, course_id: str, form_token: str,
+) -> tuple[dict, bool]:
+    session = calendar_session(request)
+    if not session or not session.can_publish:
+        raise HTTPException(403, "Autorizza Google Classroom prima di pubblicare.")
+    if not hmac.compare_digest(session.form_token.encode(), form_token.encode()):
+        raise HTTPException(403, "Ricarica il modulo prima di pubblicare.")
+    course_id = course_id.strip()
+    if not re.fullmatch(r"[0-9]+", course_id):
+        raise HTTPException(422, "Inserisci l’ID numerico del corso Classroom.")
+    title = event.get("summary", "").strip()
+    topic_name = " ".join(title.split())
+    if event.get("status") == "cancelled" or not topic_name or len(topic_name) > 100:
+        raise HTTPException(422, "Serve un evento attivo con un titolo da 1 a 100 caratteri.")
+    course_url = "https://classroom.googleapis.com/v1/courses/" + course_id
+    topics_url = course_url + "/topics"
+    topic = next((item for item in _classroom_items(session, topics_url, "topic") if item["name"] == topic_name), None)
+    if topic is None:
+        topic = _google_request(session, "POST", topics_url, service="Classroom", json={"name": topic_name})
+    materials_url = course_url + "/courseWorkMaterials"
+    for material in _classroom_items(session, materials_url, "courseWorkMaterial"):
+        if material.get("topicId") == topic["topicId"] and material.get("title") == title and material.get("state") == "PUBLISHED":
+            return material, False
+    material = _google_request(
+        session, "POST", materials_url, service="Classroom", json={
+            "title": title,
+            "description": event.get("description", ""),
+            "topicId": topic["topicId"],
+            "state": "PUBLISHED",
+        },
+    )
+    return material, True
