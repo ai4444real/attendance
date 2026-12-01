@@ -968,29 +968,36 @@ def utilities_classroom_calendar_publish(
     request: Request,
     calendar_id: str = Form(...),
     event_id: str = Form(...),
-    course_id: str = Form(...),
+    course_id: str = Form(""),
+    manual_course_id: str = Form(""),
     form_token: str = Form(""),
 ):
     classroom_calendar.require_user(request)
+    course_id = manual_course_id.strip() or course_id.strip()
     values = {"calendar_id": calendar_id, "lookup_id": event_id, "course_id": course_id}
     try:
         event = classroom_calendar.load_event(request, calendar_id, event_id)
         values.update(classroom_calendar.event_fields(event))
         material, created = classroom_calendar.publish_material(request, event, course_id, form_token)
     except HTTPException as exc:
-        return _render_classroom_calendar(
-            request, values, f'<p role="alert">{escape(str(exc.detail))}</p>', exc.status_code,
-        )
+        error = f'<p role="alert">{escape(str(exc.detail))}</p>'
+        if "event_id" in values:
+            return _render_classroom_calendar(request, values, status=exc.status_code, publish_notice=error)
+        return _render_classroom_calendar(request, values, notice=error, status=exc.status_code)
     status = "Materiale pubblicato" if created else "Materiale già presente nell’argomento"
-    result = f'<p role="status">{status} · ID <code>{escape(material["id"])}</code></p>'
+    result = (
+        f'<p role="status">{status} nel corso <code>{escape(course_id)}</code>'
+        f' · ID materiale <code>{escape(material["id"])}</code></p>'
+    )
     link = material.get("alternateLink", "")
     if link.startswith("https://classroom.google.com/"):
         result += f'<p><a href="{escape(link)}">Apri il materiale in Google Classroom</a></p>'
-    return _render_classroom_calendar(request, values, notice=result)
+    return _render_classroom_calendar(request, values, publish_notice=result)
 
 
 def _render_classroom_calendar(
     request: Request, values: dict[str, str] | None = None, notice: str = "", status: int = 200,
+    *, publish_notice: str = "",
 ) -> HTMLResponse:
     session = classroom_calendar.calendar_session(request)
     connected = session is not None
@@ -1002,7 +1009,7 @@ def _render_classroom_calendar(
     )
     fields = values or {}
     options = []
-    course_options = []
+    course_options = {}
     matching_courses = set()
     try:
         header, *courses = reader.read_values()
@@ -1023,7 +1030,7 @@ def _render_classroom_calendar(
             if course_index is not None and course_index < len(course):
                 course_id = str(course[course_index]).strip()
                 if course_id:
-                    course_options.append(f'<option value="{escape(course_id)}">{escape(key)}</option>')
+                    course_options[course_id] = key
                     if calendar and calendar == fields.get("calendar_id", "").strip():
                         matching_courses.add(course_id)
     except Exception as exc:
@@ -1040,15 +1047,27 @@ def _render_classroom_calendar(
     if editing and session:
         if session.can_publish:
             default_course = next(iter(matching_courses)) if len(matching_courses) == 1 else ""
+            course_id = fields.get("course_id", default_course)
+            choices = "".join(
+                f'<option value="{escape(identifier)}" {"selected" if identifier == course_id else ""}>'
+                f'{escape(label)} · {escape(identifier)}</option>'
+                for identifier, label in course_options.items()
+            )
             publish_form = f"""
-                <form class="calendar-form" method="post" action="{classroom_calendar.EVENT_URL}/publish">
+                <form class="calendar-form" method="post" action="{classroom_calendar.EVENT_URL}/publish#classroom-publication">
                     <input type="hidden" name="form_token" value="{escape(session.form_token)}">
                     <input type="hidden" name="calendar_id" value="{calendar_value}">
                     <input type="hidden" name="event_id" value="{escape(fields['event_id'])}">
                     <label>Corso Classroom
-                        <input name="course_id" list="classroom-courses" required inputmode="numeric"
-                               value="{escape(fields.get('course_id', default_course))}">
-                        <datalist id="classroom-courses">{"".join(course_options)}</datalist>
+                        <select name="course_id">
+                            <option value="">Scegli il corso</option>
+                            {choices}
+                        </select>
+                    </label>
+                    <label>ID corso manuale
+                        <input name="manual_course_id" inputmode="numeric" pattern="[0-9]+"
+                               value="{escape(course_id if course_id not in course_options else '')}">
+                        <small>Se compilato, viene usato questo ID.</small>
                     </label>
                     <button type="submit">Pubblica materiale</button>
                 </form>
@@ -1059,9 +1078,10 @@ def _render_classroom_calendar(
             })
             publish_form = f'<p><a href="{escape(classroom_oauth_url)}">Autorizza Google Classroom</a></p>'
         publish_form = f"""
-            <section>
+            <section id="classroom-publication">
                 <h2>Pubblica materiale</h2>
                 <p>Usa titolo e descrizione salvati in Calendar. Il titolo diventa anche il nome dell’argomento.</p>
+                {publish_notice}
                 {publish_form}
             </section>
         """
@@ -1069,7 +1089,7 @@ def _render_classroom_calendar(
         <style>
             .calendar-form {{ display: grid; gap: 12px; max-width: 660px; }}
             .calendar-form label {{ display: grid; gap: 4px; }}
-            .calendar-form input, .calendar-form textarea {{ font: inherit; padding: 8px; }}
+            .calendar-form input, .calendar-form textarea, .calendar-form select {{ font: inherit; padding: 8px; }}
             .calendar-form button {{ justify-self: start; padding: 8px 16px; font: inherit; }}
             .calendar-hours {{ display: flex; gap: 12px; flex-wrap: wrap; }}
         </style>
