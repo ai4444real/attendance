@@ -925,12 +925,13 @@ def utilities_classroom_calendar_create(
     date: str = Form(""),
     start_time: str = Form(""),
     end_time: str = Form(""),
+    form_token: str = Form(""),
 ):
     classroom_calendar.require_user(request)
     values = dict(calendar_id=calendar_id, title=title, description=description,
                   date=date, start_time=start_time, end_time=end_time)
     try:
-        event = classroom_calendar.create_event(request, **values)
+        event = classroom_calendar.create_event(request, **values, form_token=form_token)
     except HTTPException as exc:
         return _render_classroom_calendar(
             request, values, f'<p role="alert">{escape(str(exc.detail))}</p>', exc.status_code,
@@ -945,7 +946,8 @@ def utilities_classroom_calendar_create(
 def _render_classroom_calendar(
     request: Request, values: dict[str, str] | None = None, notice: str = "", status: int = 200,
 ) -> HTMLResponse:
-    connected = classroom_calendar.calendar_session(request) is not None
+    session = classroom_calendar.calendar_session(request)
+    connected = session is not None
     reader = GoogleCourseCatalogReader(
         spreadsheet_id=ATTENDANCE_GOOGLE_SPREADSHEET_ID,
         sheet_name=ATTENDANCE_GOOGLE_COURSES_SHEET,
@@ -987,6 +989,7 @@ def _render_classroom_calendar(
         {notice}
         <p><a href="{oauth_url}">{"Cambia account Google" if connected else "Collega Google Calendar"}</a></p>
         <form class="calendar-form" method="post" action="{classroom_calendar.EVENT_URL}">
+            <input type="hidden" name="form_token" value="{escape(session.form_token) if session else ''}">
             <label>Calendario
                 <input name="calendar_id" list="classroom-calendars" required
                        value="{escape(fields.get('calendar_id', ''))}" aria-describedby="calendar-help">

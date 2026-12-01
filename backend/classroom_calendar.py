@@ -8,7 +8,7 @@ import hmac
 import os
 import secrets
 import time
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -29,6 +29,7 @@ class CalendarSession:
     email: str
     access_token: str
     expires_at: float
+    form_token: str
 
 
 _sessions: dict[str, CalendarSession] = {}
@@ -119,7 +120,7 @@ def finish_oauth(request: Request, code: str, state: str) -> RedirectResponse:
     _sessions.pop(request.cookies.get(SESSION_COOKIE, ""), None)
     key = secrets.token_urlsafe(32)
     lifetime = min(int(token["expires_in"]), 3600)
-    _sessions[key] = CalendarSession(email, token["access_token"], now + lifetime)
+    _sessions[key] = CalendarSession(email, token["access_token"], now + lifetime, secrets.token_urlsafe(32))
     response = RedirectResponse(EVENT_URL, 303)
     response.headers["Cache-Control"] = "no-store"
     response.delete_cookie(STATE_COOKIE, path=SHEET_URL)
@@ -131,15 +132,13 @@ def finish_oauth(request: Request, code: str, state: str) -> RedirectResponse:
 
 def create_event(
     request: Request, calendar_id: str, title: str, description: str,
-    date: str, start_time: str, end_time: str,
+    date: str, start_time: str, end_time: str, form_token: str,
 ) -> dict:
     session = calendar_session(request)
     if not session:
         raise HTTPException(401, "Collega Google Calendar prima di creare un evento.")
-    _, _, redirect_uri = oauth_settings()
-    redirect = urlsplit(redirect_uri)
-    if request.headers.get("origin") != f"{redirect.scheme}://{redirect.netloc}":
-        raise HTTPException(403, "Origine della richiesta non valida.")
+    if not hmac.compare_digest(session.form_token.encode(), form_token.encode()):
+        raise HTTPException(403, "Ricarica il modulo prima di creare l’evento.")
     try:
         start = datetime.fromisoformat(f"{date}T{start_time}")
         end = datetime.fromisoformat(f"{date}T{end_time}")
