@@ -6,6 +6,7 @@ from datetime import datetime
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import time
 from urllib.parse import quote, urlencode
@@ -22,6 +23,7 @@ SCOPE = "https://www.googleapis.com/auth/calendar.events"
 STATE_COOKIE = "rebekko_calendar_oauth_state"
 VERIFIER_COOKIE = "rebekko_calendar_oauth_verifier"
 SESSION_COOKIE = "rebekko_calendar_session"
+EVENT_ZONE = ZoneInfo("Europe/Zurich")
 
 
 @dataclass
@@ -130,15 +132,81 @@ def finish_oauth(request: Request, code: str, state: str) -> RedirectResponse:
     return response
 
 
-def create_event(
+def _events_url(calendar_id: str) -> str:
+    calendar_id = calendar_id.strip()
+    if not calendar_id or calendar_id in {".", ".."}:
+        raise HTTPException(422, "Inserisci l’ID del calendario.")
+    return "https://www.googleapis.com/calendar/v3/calendars/" + quote(calendar_id, safe="") + "/events"
+
+
+def _event_url(calendar_id: str, event_id: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", event_id):
+        raise HTTPException(422, "ID evento Google Calendar non valido.")
+    return _events_url(calendar_id) + "/" + event_id
+
+
+def _google_event(session: CalendarSession, method: str, url: str, *, etag: str = "", **kwargs) -> dict:
+    headers = {"Authorization": f"Bearer {session.access_token}"}
+    if etag:
+        headers["If-Match"] = etag
+    try:
+        response = httpx.request(method, url, headers=headers, timeout=15, **kwargs)
+    except httpx.RequestError:
+        raise HTTPException(502, "Google Calendar non ha risposto.") from None
+    if response.status_code == 412:
+        raise HTTPException(412, "L’evento è cambiato. Ricaricalo prima di salvare.")
+    if response.is_error:
+        try:
+            message = response.json().get("error", {}).get("message")
+        except ValueError:
+            message = None
+        raise HTTPException(response.status_code, message or "Google Calendar ha rifiutato la richiesta.")
+    return response.json()
+
+
+def load_event(request: Request, calendar_id: str, event_id: str) -> dict:
+    session = calendar_session(request)
+    if not session:
+        raise HTTPException(401, "Collega Google Calendar prima di caricare un evento.")
+    if "@" in event_id:
+        result = _google_event(session, "GET", _events_url(calendar_id), params={"iCalUID": event_id})
+        matches = result.get("items", [])
+        if len(matches) != 1 or result.get("nextPageToken"):
+            raise HTTPException(404, "Il riferimento iCalendar non identifica un singolo evento.")
+        return matches[0]
+    return _google_event(session, "GET", _event_url(calendar_id, event_id))
+
+
+def event_fields(event: dict) -> dict[str, str]:
+    if event.get("status") == "cancelled" or event.get("recurrence") or event.get("recurringEventId"):
+        raise HTTPException(422, "Il modulo modifica solo eventi singoli attivi.")
+    try:
+        start = datetime.fromisoformat(event["start"]["dateTime"]).astimezone(EVENT_ZONE)
+        end = datetime.fromisoformat(event["end"]["dateTime"]).astimezone(EVENT_ZONE)
+    except (KeyError, ValueError):
+        raise HTTPException(422, "Il modulo richiede un evento con orario di inizio e fine.") from None
+    if start.date() != end.date():
+        raise HTTPException(422, "Il modulo modifica solo eventi che iniziano e finiscono nello stesso giorno.")
+    return {
+        "event_id": event["id"],
+        "etag": event.get("etag", ""),
+        "title": event.get("summary", ""),
+        "description": event.get("description", ""),
+        "date": start.date().isoformat(),
+        "start_time": start.time().isoformat(timespec="minutes"),
+        "end_time": end.time().isoformat(timespec="minutes"),
+    }
+
+
+def save_event(
     request: Request, calendar_id: str, title: str, description: str,
-    date: str, start_time: str, end_time: str, form_token: str,
+    date: str, start_time: str, end_time: str, form_token: str, event_id: str = "", etag: str = "",
 ) -> dict:
     session = calendar_session(request)
     if not session:
-        raise HTTPException(401, "Collega Google Calendar prima di creare un evento.")
+        raise HTTPException(401, "Collega Google Calendar prima di salvare un evento.")
     if not hmac.compare_digest(session.form_token.encode(), form_token.encode()):
-        raise HTTPException(403, "Ricarica il modulo prima di creare l’evento.")
+        raise HTTPException(403, "Ricarica il modulo prima di salvare l’evento.")
     try:
         start = datetime.fromisoformat(f"{date}T{start_time}")
         end = datetime.fromisoformat(f"{date}T{end_time}")
@@ -148,27 +216,21 @@ def create_event(
         raise HTTPException(422, "Controlla data e orari. La fine deve essere successiva all’inizio.") from None
     if not calendar_id.strip() or not title.strip():
         raise HTTPException(422, "Inserisci calendario e titolo.")
-    zone = ZoneInfo("Europe/Zurich")
-    try:
-        response = httpx.post(
-            "https://www.googleapis.com/calendar/v3/calendars/"
-            + quote(calendar_id.strip(), safe="") + "/events",
-            params={"sendUpdates": "none"},
-            headers={"Authorization": f"Bearer {session.access_token}"},
-            json={
-                "summary": title.strip(),
-                "description": description,
-                "start": {"dateTime": start.replace(tzinfo=zone).isoformat(), "timeZone": zone.key},
-                "end": {"dateTime": end.replace(tzinfo=zone).isoformat(), "timeZone": zone.key},
-            },
-            timeout=15,
-        )
-    except httpx.RequestError:
-        raise HTTPException(502, "Google Calendar non ha risposto.") from None
-    if response.is_error:
-        try:
-            message = response.json().get("error", {}).get("message")
-        except ValueError:
-            message = None
-        raise HTTPException(response.status_code, message or "Google Calendar ha rifiutato la richiesta.")
-    return response.json()
+    payload = {"summary": title.strip(), "description": description}
+    current = None
+    if event_id:
+        current = load_event(request, calendar_id, event_id)
+        fields = event_fields(current)
+        if not etag or etag != fields["etag"]:
+            raise HTTPException(412, "L’evento è cambiato. Ricaricalo prima di salvare.")
+    params = {"sendUpdates": "none"}
+    for field, value, original in (("start", start, "start_time"), ("end", end, "end_time")):
+        if current is None or (date, value.strftime("%H:%M")) != (fields["date"], fields[original]):
+            payload[field] = {
+                "dateTime": value.replace(tzinfo=EVENT_ZONE).isoformat(),
+                "timeZone": EVENT_ZONE.key,
+            }
+    if event_id:
+        return _google_event(session, "PATCH", _event_url(calendar_id, event_id), etag=etag,
+                             params=params, json=payload)
+    return _google_event(session, "POST", _events_url(calendar_id), params=params, json=payload)

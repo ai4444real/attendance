@@ -26,6 +26,7 @@ import zipfile
 from decimal import Decimal, InvalidOperation
 from html import escape
 from pathlib import Path
+from urllib.parse import urlencode
 
 import httpx
 from dotenv import load_dotenv
@@ -901,8 +902,18 @@ def utilities_classroom_sheet(sheet: str = "lessons"):
 
 
 @app.get(classroom_calendar.EVENT_URL, include_in_schema=False)
-def utilities_classroom_calendar(request: Request):
+def utilities_classroom_calendar(request: Request, calendar_id: str = "", event_id: str = ""):
     classroom_calendar.require_user(request)
+    if event_id:
+        values = {"calendar_id": calendar_id, "lookup_id": event_id}
+        try:
+            event = classroom_calendar.load_event(request, calendar_id, event_id.strip())
+            values.update(classroom_calendar.event_fields(event))
+        except HTTPException as exc:
+            return _render_classroom_calendar(
+                request, values, f'<p role="alert">{escape(str(exc.detail))}</p>', exc.status_code,
+            )
+        return _render_classroom_calendar(request, values)
     return _render_classroom_calendar(request)
 
 
@@ -926,21 +937,28 @@ def utilities_classroom_calendar_create(
     start_time: str = Form(""),
     end_time: str = Form(""),
     form_token: str = Form(""),
+    event_id: str = Form(""),
+    etag: str = Form(""),
 ):
     classroom_calendar.require_user(request)
     values = dict(calendar_id=calendar_id, title=title, description=description,
-                  date=date, start_time=start_time, end_time=end_time)
+                  date=date, start_time=start_time, end_time=end_time, event_id=event_id, etag=etag)
     try:
-        event = classroom_calendar.create_event(request, **values, form_token=form_token)
+        event = classroom_calendar.save_event(request, **values, form_token=form_token)
     except HTTPException as exc:
         return _render_classroom_calendar(
             request, values, f'<p role="alert">{escape(str(exc.detail))}</p>', exc.status_code,
         )
     link = event.get("htmlLink", "")
-    result = f'<p role="status">Evento creato · ID <code>{escape(event["id"])}</code></p>'
+    action = "aggiornato" if event_id else "creato"
+    result = f'<p role="status">Evento {action} · ID <code>{escape(event["id"])}</code></p>'
     if link.startswith("https://www.google.com/calendar/event?"):
         result += f'<p><a href="{escape(link)}">Apri in Google Calendar</a></p>'
-    return _render_classroom_calendar(request, notice=result)
+    edit_url = classroom_calendar.EVENT_URL + "?" + urlencode(
+        {"calendar_id": calendar_id, "event_id": event["id"]}
+    )
+    result += f'<p><a href="{escape(edit_url)}">Modifica questo evento</a></p>'
+    return _render_classroom_calendar(request, {"calendar_id": calendar_id}, notice=result)
 
 
 def _render_classroom_calendar(
@@ -977,6 +995,9 @@ def _render_classroom_calendar(
         if options else "Elenco corsi non disponibile. Puoi digitare direttamente l’ID del calendario."
     )
     oauth_url = classroom_calendar.SHEET_URL + "/oauth/start"
+    editing = bool(fields.get("event_id"))
+    event_label = "Salva modifiche" if editing else "Crea evento"
+    calendar_value = escape(fields.get("calendar_id", ""))
     form = f"""
         <style>
             .calendar-form {{ display: grid; gap: 12px; max-width: 660px; }}
@@ -988,13 +1009,26 @@ def _render_classroom_calendar(
         <p><a href="{classroom_calendar.SHEET_URL}">Torna al foglio lezioni Classroom</a></p>
         {notice}
         <p><a href="{oauth_url}">{"Cambia account Google" if connected else "Collega Google Calendar"}</a></p>
+        <datalist id="classroom-calendars">{"".join(options)}</datalist>
+        <details {"open" if fields.get("lookup_id") and not editing else ""}>
+            <summary>Carica un evento esistente</summary>
+            <form class="calendar-form" method="get" action="{classroom_calendar.EVENT_URL}">
+                <label>Calendario <input name="calendar_id" list="classroom-calendars" required
+                                         value="{calendar_value}"></label>
+                <label>ID evento <input name="event_id" required
+                                        value="{escape(fields.get('lookup_id', fields.get('event_id', '')))}"></label>
+                <button type="submit" {"" if connected else "disabled"}>Carica evento</button>
+            </form>
+        </details>
+        <h2>{"Modifica evento" if editing else "Nuovo evento"}</h2>
         <form class="calendar-form" method="post" action="{classroom_calendar.EVENT_URL}">
             <input type="hidden" name="form_token" value="{escape(session.form_token) if session else ''}">
+            <input type="hidden" name="event_id" value="{escape(fields.get('event_id', ''))}">
+            <input type="hidden" name="etag" value="{escape(fields.get('etag', ''))}">
             <label>Calendario
                 <input name="calendar_id" list="classroom-calendars" required
-                       value="{escape(fields.get('calendar_id', ''))}" aria-describedby="calendar-help">
-                <datalist id="classroom-calendars">{"".join(options)}</datalist>
-                <small id="calendar-help">{catalog_message}</small>
+                       value="{calendar_value}" aria-describedby="calendar-help" {"readonly" if editing else ""}>
+                <small id="calendar-help">{"Calendario dell’evento caricato." if editing else catalog_message}</small>
             </label>
             <label>Titolo <input name="title" required value="{escape(fields.get('title', ''))}"></label>
             <label>Descrizione <textarea name="description" rows="3">{escape(fields.get('description', ''))}</textarea></label>
@@ -1003,7 +1037,8 @@ def _render_classroom_calendar(
                 <label>Inizio <input name="start_time" type="time" required value="{escape(fields.get('start_time', ''))}"></label>
                 <label>Fine <input name="end_time" type="time" required value="{escape(fields.get('end_time', ''))}"></label>
             </div>
-            <button type="submit" {"" if connected else "disabled"}>Crea evento</button>
+            <button type="submit" {"" if connected else "disabled"}>{event_label}</button>
+            {f'<a href="{classroom_calendar.EVENT_URL}">Nuovo evento</a>' if editing else ''}
         </form>
     """
     return HTMLResponse(
