@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import os
 import re
 import secrets
@@ -23,6 +24,7 @@ import time
 import unicodedata
 import zipfile
 from decimal import Decimal, InvalidOperation
+from html import escape
 from pathlib import Path
 
 import httpx
@@ -793,6 +795,10 @@ async def utilities_internal_tools():
     body_html = """
         <section>
             <div class="cards">
+                <a class="card" href="/utilities/internal-tools/classroom-sheet">
+                    <h2>Foglio lezioni Classroom</h2>
+                    <p>Consulta lezioni, corsi e pubblicazioni registrate nel foglio Google.</p>
+                </a>
                 <a class="card" href="/utilities/accounting-consultant">
                     <span class="card-label">Contabilita'</span>
                     <h2>Consulente contabile</h2>
@@ -818,6 +824,77 @@ async def utilities_internal_tools():
             body_html,
         ),
         headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
+@app.get("/utilities/internal-tools/classroom-sheet", include_in_schema=False)
+def utilities_classroom_sheet(sheet: str = "lessons"):
+    sheets = {
+        "lessons": ATTENDANCE_GOOGLE_LESSONS_SHEET,
+        "courses": ATTENDANCE_GOOGLE_COURSES_SHEET,
+        "targets": "LessonTargets",
+        "quiz": "Quiz",
+    }
+    if sheet not in sheets:
+        raise HTTPException(status_code=404, detail="Foglio non disponibile.")
+
+    reader = GoogleCourseCatalogReader(
+        spreadsheet_id=ATTENDANCE_GOOGLE_SPREADSHEET_ID,
+        sheet_name=sheets[sheet],
+        service_account_json=GOOGLE_SERVICE_ACCOUNT_JSON,
+        service_account_file=GOOGLE_SERVICE_ACCOUNT_FILE,
+    )
+    links = " ".join(
+        f'<a href="?sheet={key}"' + (' aria-current="page"' if key == sheet else "")
+        + f'>{escape(name)}</a>'
+        for key, name in sheets.items()
+    )
+    status_code = 200
+    try:
+        rows = reader.read_values()
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Classroom sheet %s read failed (%s)", sheet, type(exc).__name__)
+        content = "<p role=\"alert\">Impossibile leggere il foglio Google. Verifica la configurazione e l’accesso al foglio.</p>"
+        status_code = 502
+    else:
+        if not rows:
+            content = "<p>Il foglio è vuoto.</p>"
+        else:
+            width = max(map(len, rows))
+            headers = "".join(f'<th scope="col">{escape(str(value))}</th>' for value in rows[0])
+            headers += '<th scope="col"></th>' * (width - len(rows[0]))
+            body_rows = []
+            for number, row in enumerate(rows[1:], start=2):
+                cells = "".join(f"<td>{escape(str(value))}</td>" for value in row)
+                cells += "<td></td>" * (width - len(row))
+                body_rows.append(f'<tr><th scope="row">{number}</th>{cells}</tr>')
+            content = (
+                f"<p>{len(body_rows)} righe</p>"
+                '<div class="sheet-table" tabindex="0" role="region" aria-label="Dati del foglio">'
+                f'<table><thead><tr><th scope="col">Riga</th>{headers}</tr></thead>'
+                f'<tbody>{"".join(body_rows)}</tbody></table></div>'
+            )
+
+    body_html = f"""
+        <style>
+            .sheet-nav {{ margin: 16px 0; }}
+            .sheet-nav [aria-current] {{ text-decoration: underline; }}
+            .sheet-table {{ overflow: auto; max-height: 65vh; border: 1px solid var(--brand-border); }}
+            .sheet-table table {{ border-collapse: separate; border-spacing: 0; background: white; min-width: 100%; }}
+            .sheet-table th, .sheet-table td {{
+                padding: 8px 12px; border-bottom: 1px solid var(--brand-border); text-align: left;
+            }}
+            .sheet-table thead th {{ position: sticky; top: 0; background: var(--brand-surface); }}
+            .sheet-table td {{ min-width: 85px; max-width: 360px; overflow-wrap: anywhere; white-space: pre-wrap; }}
+        </style>
+        <a href="/utilities/internal-tools">Torna agli strumenti interni</a>
+        <nav class="nav sheet-nav" aria-label="Fogli Google">{links}</nav>
+        <section aria-label="{escape(sheets[sheet])}">{content}</section>
+    """
+    return HTMLResponse(
+        render_module_shell("Foglio lezioni Classroom", "Consultazione in sola lettura.", body_html),
+        status_code=status_code,
+        headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"},
     )
 
 

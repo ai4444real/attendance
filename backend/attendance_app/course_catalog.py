@@ -81,7 +81,7 @@ class GoogleCourseCatalogReader:
 
     def read_values(
         self,
-        cell_range: str,
+        cell_range: str | None = None,
         *,
         value_render_option: str = "FORMATTED_VALUE",
         date_time_render_option: str | None = None,
@@ -93,7 +93,10 @@ class GoogleCourseCatalogReader:
         from google.auth.transport.requests import Request
 
         credentials.refresh(Request())
-        range_name = f"'{self._sheet_name}'!{cell_range}"
+        sheet_name = self._sheet_name.replace("'", "''")
+        range_name = f"'{sheet_name}'"
+        if cell_range:
+            range_name += f"!{cell_range}"
         url = (
             "https://sheets.googleapis.com/v4/spreadsheets/"
             f"{self._spreadsheet_id}/values/{quote(range_name, safe='')}"
