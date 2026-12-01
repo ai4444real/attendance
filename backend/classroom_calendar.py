@@ -1,0 +1,175 @@
+"""Google Calendar authorization and event creation for Internal Tools."""
+
+import base64
+from dataclasses import dataclass
+from datetime import datetime
+import hashlib
+import hmac
+import os
+import secrets
+import time
+from urllib.parse import quote, urlencode, urlsplit
+from zoneinfo import ZoneInfo
+
+import httpx
+from fastapi import HTTPException, Request
+from fastapi.responses import RedirectResponse
+
+
+SHEET_URL = "/utilities/internal-tools/classroom-sheet"
+EVENT_URL = SHEET_URL + "/calendar"
+SCOPE = "https://www.googleapis.com/auth/calendar.events"
+STATE_COOKIE = "rebekko_calendar_oauth_state"
+VERIFIER_COOKIE = "rebekko_calendar_oauth_verifier"
+SESSION_COOKIE = "rebekko_calendar_session"
+
+
+@dataclass
+class CalendarSession:
+    email: str
+    access_token: str
+    expires_at: float
+
+
+_sessions: dict[str, CalendarSession] = {}
+
+
+def require_user(request: Request) -> str:
+    user = getattr(request.state, "user", None)
+    if not user or not user.get("email"):
+        raise HTTPException(403, "Accedi a Rebekko per usare Google Calendar.")
+    return user["email"]
+
+
+def oauth_settings() -> tuple[str, str, str]:
+    values = tuple(os.getenv(key, "").strip() for key in (
+        "REBEKKO_CLASSROOM_OAUTH_CLIENT_ID",
+        "REBEKKO_CLASSROOM_OAUTH_CLIENT_SECRET",
+        "REBEKKO_CLASSROOM_OAUTH_REDIRECT_URI",
+    ))
+    if not all(values):
+        raise HTTPException(503, "Configurazione OAuth di Rebekko Classroom mancante.")
+    return values
+
+
+def calendar_session(request: Request) -> CalendarSession | None:
+    email = require_user(request)
+    key = request.cookies.get(SESSION_COOKIE, "")
+    session = _sessions.get(key)
+    if session and session.expires_at <= time.monotonic():
+        _sessions.pop(key, None)
+        return None
+    return session if session and session.email == email else None
+
+
+def start_oauth(request: Request) -> RedirectResponse:
+    email = require_user(request)
+    client_id, _, redirect_uri = oauth_settings()
+    state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    params = urlencode({
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": SCOPE,
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "prompt": "select_account",
+        "login_hint": email,
+    })
+    response = RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + params, 303)
+    response.headers["Cache-Control"] = "no-store"
+    for name, value in ((STATE_COOKIE, state), (VERIFIER_COOKIE, verifier)):
+        response.set_cookie(name, value, max_age=600, path=SHEET_URL, httponly=True,
+                            samesite="lax", secure=redirect_uri.startswith("https://"))
+    return response
+
+
+def finish_oauth(request: Request, code: str, state: str) -> RedirectResponse:
+    email = require_user(request)
+    client_id, client_secret, redirect_uri = oauth_settings()
+    expected = request.cookies.get(STATE_COOKIE, "")
+    verifier = request.cookies.get(VERIFIER_COOKIE, "")
+    if not expected or not verifier or not hmac.compare_digest(expected, state):
+        raise HTTPException(400, "Sessione OAuth scaduta. Riapri il collegamento a Google Calendar.")
+    if not code:
+        raise HTTPException(400, "Google Calendar non è stato autorizzato.")
+    try:
+        token_response = httpx.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "client_id": client_id, "client_secret": client_secret, "code": code,
+                "grant_type": "authorization_code", "redirect_uri": redirect_uri,
+                "code_verifier": verifier,
+            },
+            timeout=15,
+        )
+        token_response.raise_for_status()
+        token = token_response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(502, "Impossibile completare il collegamento a Google Calendar.") from None
+    if not token.get("access_token") or SCOPE not in token.get("scope", "").split():
+        raise HTTPException(403, "Consenti a Rebekko di gestire gli eventi Calendar.")
+    now = time.monotonic()
+    for key, session in list(_sessions.items()):
+        if session.expires_at <= now:
+            _sessions.pop(key, None)
+    _sessions.pop(request.cookies.get(SESSION_COOKIE, ""), None)
+    key = secrets.token_urlsafe(32)
+    lifetime = min(int(token["expires_in"]), 3600)
+    _sessions[key] = CalendarSession(email, token["access_token"], now + lifetime)
+    response = RedirectResponse(EVENT_URL, 303)
+    response.headers["Cache-Control"] = "no-store"
+    response.delete_cookie(STATE_COOKIE, path=SHEET_URL)
+    response.delete_cookie(VERIFIER_COOKIE, path=SHEET_URL)
+    response.set_cookie(SESSION_COOKIE, key, max_age=lifetime, path=SHEET_URL, httponly=True,
+                        samesite="lax", secure=redirect_uri.startswith("https://"))
+    return response
+
+
+def create_event(
+    request: Request, calendar_id: str, title: str, description: str,
+    date: str, start_time: str, end_time: str,
+) -> dict:
+    session = calendar_session(request)
+    if not session:
+        raise HTTPException(401, "Collega Google Calendar prima di creare un evento.")
+    _, _, redirect_uri = oauth_settings()
+    redirect = urlsplit(redirect_uri)
+    if request.headers.get("origin") != f"{redirect.scheme}://{redirect.netloc}":
+        raise HTTPException(403, "Origine della richiesta non valida.")
+    try:
+        start = datetime.fromisoformat(f"{date}T{start_time}")
+        end = datetime.fromisoformat(f"{date}T{end_time}")
+        if start.tzinfo or end.tzinfo or end <= start:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "Controlla data e orari. La fine deve essere successiva all’inizio.") from None
+    if not calendar_id.strip() or not title.strip():
+        raise HTTPException(422, "Inserisci calendario e titolo.")
+    zone = ZoneInfo("Europe/Zurich")
+    try:
+        response = httpx.post(
+            "https://www.googleapis.com/calendar/v3/calendars/"
+            + quote(calendar_id.strip(), safe="") + "/events",
+            params={"sendUpdates": "none"},
+            headers={"Authorization": f"Bearer {session.access_token}"},
+            json={
+                "summary": title.strip(),
+                "description": description,
+                "start": {"dateTime": start.replace(tzinfo=zone).isoformat(), "timeZone": zone.key},
+                "end": {"dateTime": end.replace(tzinfo=zone).isoformat(), "timeZone": zone.key},
+            },
+            timeout=15,
+        )
+    except httpx.RequestError:
+        raise HTTPException(502, "Google Calendar non ha risposto.") from None
+    if response.is_error:
+        try:
+            message = response.json().get("error", {}).get("message")
+        except ValueError:
+            message = None
+        raise HTTPException(response.status_code, message or "Google Calendar ha rifiutato la richiesta.")
+    return response.json()

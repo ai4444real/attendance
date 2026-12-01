@@ -29,6 +29,7 @@ from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
+from backend import classroom_calendar
 
 from backend.attendance_normalization.service import normalize_zoom_csv_file
 from backend.accounting_app.services import AccountingPredictionService, parse_accounting_amount
@@ -889,12 +890,123 @@ def utilities_classroom_sheet(sheet: str = "lessons"):
         </style>
         <a href="/utilities/internal-tools">Torna agli strumenti interni</a>
         <nav class="nav sheet-nav" aria-label="Fogli Google">{links}</nav>
+        <p><a href="{classroom_calendar.EVENT_URL}">Crea evento Google Calendar</a></p>
         <section aria-label="{escape(sheets[sheet])}">{content}</section>
     """
     return HTMLResponse(
         render_module_shell("Foglio lezioni Classroom", "Consultazione in sola lettura.", body_html),
         status_code=status_code,
         headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"},
+    )
+
+
+@app.get(classroom_calendar.EVENT_URL, include_in_schema=False)
+def utilities_classroom_calendar(request: Request):
+    classroom_calendar.require_user(request)
+    return _render_classroom_calendar(request)
+
+
+@app.get(classroom_calendar.SHEET_URL + "/oauth/start", include_in_schema=False)
+def utilities_classroom_calendar_oauth_start(request: Request):
+    return classroom_calendar.start_oauth(request)
+
+
+@app.get(classroom_calendar.SHEET_URL + "/oauth/callback", include_in_schema=False)
+def utilities_classroom_calendar_oauth_callback(request: Request, code: str = "", state: str = ""):
+    return classroom_calendar.finish_oauth(request, code, state)
+
+
+@app.post(classroom_calendar.EVENT_URL, include_in_schema=False)
+def utilities_classroom_calendar_create(
+    request: Request,
+    calendar_id: str = Form(""),
+    title: str = Form(""),
+    description: str = Form(""),
+    date: str = Form(""),
+    start_time: str = Form(""),
+    end_time: str = Form(""),
+):
+    classroom_calendar.require_user(request)
+    values = dict(calendar_id=calendar_id, title=title, description=description,
+                  date=date, start_time=start_time, end_time=end_time)
+    try:
+        event = classroom_calendar.create_event(request, **values)
+    except HTTPException as exc:
+        return _render_classroom_calendar(
+            request, values, f'<p role="alert">{escape(str(exc.detail))}</p>', exc.status_code,
+        )
+    link = event.get("htmlLink", "")
+    result = f'<p role="status">Evento creato · ID <code>{escape(event["id"])}</code></p>'
+    if link.startswith("https://www.google.com/calendar/event?"):
+        result += f'<p><a href="{escape(link)}">Apri in Google Calendar</a></p>'
+    return _render_classroom_calendar(request, notice=result)
+
+
+def _render_classroom_calendar(
+    request: Request, values: dict[str, str] | None = None, notice: str = "", status: int = 200,
+) -> HTMLResponse:
+    connected = classroom_calendar.calendar_session(request) is not None
+    reader = GoogleCourseCatalogReader(
+        spreadsheet_id=ATTENDANCE_GOOGLE_SPREADSHEET_ID,
+        sheet_name=ATTENDANCE_GOOGLE_COURSES_SHEET,
+        service_account_json=GOOGLE_SERVICE_ACCOUNT_JSON,
+        service_account_file=GOOGLE_SERVICE_ACCOUNT_FILE,
+    )
+    fields = values or {}
+    options = []
+    try:
+        header, *courses = reader.read_values()
+        headers = [str(value).strip().lower() for value in header]
+        key_index, calendar_index = headers.index("target_key"), headers.index("calendar_id")
+        for course in courses:
+            if len(course) <= max(key_index, calendar_index):
+                continue
+            key = str(course[key_index]).strip()
+            calendar = str(course[calendar_index]).strip()
+            if not key or not calendar:
+                continue
+            if values is None and key.casefold() == "rosso":
+                fields["calendar_id"] = calendar
+            options.append(f'<option value="{escape(calendar)}">{escape(key)}</option>')
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Calendar course list unavailable (%s)", type(exc).__name__)
+    catalog_message = (
+        "Scegli un corso dal menu o digita l’ID del calendario."
+        if options else "Elenco corsi non disponibile. Puoi digitare direttamente l’ID del calendario."
+    )
+    oauth_url = classroom_calendar.SHEET_URL + "/oauth/start"
+    form = f"""
+        <style>
+            .calendar-form {{ display: grid; gap: 12px; max-width: 660px; }}
+            .calendar-form label {{ display: grid; gap: 4px; }}
+            .calendar-form input, .calendar-form textarea {{ font: inherit; padding: 8px; }}
+            .calendar-form button {{ justify-self: start; padding: 8px 16px; font: inherit; }}
+            .calendar-hours {{ display: flex; gap: 12px; flex-wrap: wrap; }}
+        </style>
+        <p><a href="{classroom_calendar.SHEET_URL}">Torna al foglio lezioni Classroom</a></p>
+        {notice}
+        <p><a href="{oauth_url}">{"Cambia account Google" if connected else "Collega Google Calendar"}</a></p>
+        <form class="calendar-form" method="post" action="{classroom_calendar.EVENT_URL}">
+            <label>Calendario
+                <input name="calendar_id" list="classroom-calendars" required
+                       value="{escape(fields.get('calendar_id', ''))}" aria-describedby="calendar-help">
+                <datalist id="classroom-calendars">{"".join(options)}</datalist>
+                <small id="calendar-help">{catalog_message}</small>
+            </label>
+            <label>Titolo <input name="title" required value="{escape(fields.get('title', ''))}"></label>
+            <label>Descrizione <textarea name="description" rows="3">{escape(fields.get('description', ''))}</textarea></label>
+            <div class="calendar-hours">
+                <label>Data <input name="date" type="date" required value="{escape(fields.get('date', ''))}"></label>
+                <label>Inizio <input name="start_time" type="time" required value="{escape(fields.get('start_time', ''))}"></label>
+                <label>Fine <input name="end_time" type="time" required value="{escape(fields.get('end_time', ''))}"></label>
+            </div>
+            <button type="submit" {"" if connected else "disabled"}>Crea evento</button>
+        </form>
+    """
+    return HTMLResponse(
+        render_module_shell("Crea evento Google Calendar", "Orari in Europe/Zurich.", form),
+        status_code=status,
+        headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer"},
     )
 
 
