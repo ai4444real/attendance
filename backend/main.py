@@ -215,6 +215,7 @@ async def require_authentication(request: Request, call_next):
 
 # Attendance module paths
 ATTENDANCE_STATIC_DIR = os.path.join(WORKSPACE_DIR, "attendance", "static")
+LESSONS_DIR = Path(WORKSPACE_DIR, "lessons")
 ATTENDANCE_INDEX_FILE = os.path.join(ATTENDANCE_STATIC_DIR, "index.html")
 ATTENDANCE_REVIEW_FILE = os.path.join(ATTENDANCE_STATIC_DIR, "review-normalized.html")
 ATTENDANCE_IMPORT_FILE = os.path.join(ATTENDANCE_STATIC_DIR, "import-zoom.html")
@@ -242,6 +243,7 @@ SMALLINVOICE_CLIENT_SECRET = os.getenv("SMALLINVOICE_CLIENT_SECRET", "").strip()
 
 # Mount current module static files
 app.mount("/attendance/static", StaticFiles(directory=ATTENDANCE_STATIC_DIR), name="attendance-static")
+app.mount(classroom_calendar.LESSONS_URL + "/static", StaticFiles(directory=LESSONS_DIR / "static"), name="lessons-static")
 app.mount("/attendance/manage", StaticFiles(directory=ATTENDANCE_ADAPTER_DIR, html=True), name="attendance-manage")
 app.mount("/utilities/static", StaticFiles(directory=UTILITIES_STATIC_DIR), name="utilities-static")
 app.mount("/assets", StaticFiles(directory=GLOBAL_ASSETS_DIR), name="global-assets")
@@ -842,7 +844,7 @@ def utilities_lessons(request: Request):
     picker_key = os.getenv("REBEKKO_CLASSROOM_PICKER_API_KEY", "").strip()
     picker_client = os.getenv("REBEKKO_CLASSROOM_OAUTH_CLIENT_ID", "").strip()
     picker_project = os.getenv("REBEKKO_CLASSROOM_PICKER_PROJECT_NUMBER", "").strip() or picker_client.partition("-")[0]
-    body = Path(__file__).with_name("lessons_page.html").read_text(encoding="utf-8")
+    body = (LESSONS_DIR / "index.html").read_text(encoding="utf-8")
     for name, value in {
         "LESSONS_TOKEN": token, "PICKER_KEY": picker_key, "PICKER_CLIENT": picker_client, "PICKER_PROJECT": picker_project,
     }.items():
