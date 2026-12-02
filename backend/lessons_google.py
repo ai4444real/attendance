@@ -84,14 +84,18 @@ def sync_event(session, lesson: dict, target: dict) -> str:
     return event["id"]
 
 
-def protect_attachment(session, drive_id: str) -> None:
+def protect_video_attachment(session, drive_id: str) -> None:
     if not drive_id or not drive_id.isascii() or not all(character.isalnum() or character in "_-" for character in drive_id):
         raise HTTPException(422, "Il riferimento al file Drive non è valido.")
     restriction = {"restrictedForReaders": True, "restrictedForWriters": True}
     endpoint = "https://www.googleapis.com/drive/v3/files/" + drive_id
     params = {"supportsAllDrives": "true",
-              "fields": "downloadRestrictions,capabilities(canChangeItemDownloadRestriction)"}
+              "fields": "mimeType,downloadRestrictions,capabilities(canChangeItemDownloadRestriction)"}
     result = google._google_request(session, "GET", endpoint, service="Drive", params=params)
+    if not result.get("mimeType"):
+        raise HTTPException(502, "Drive non ha restituito il tipo del file.")
+    if not result["mimeType"].startswith("video/"):
+        return
     current = result.get("downloadRestrictions", {}).get("itemDownloadRestriction", {})
     if all(current.get(role) for role in restriction):
         return
@@ -153,7 +157,7 @@ def _finish_pending(
         for attachment in draft.get("materials", []):
             drive_file = attachment["driveFile"]["driveFile"]
             try:
-                protect_attachment(session, drive_file["id"])
+                protect_video_attachment(session, drive_file["id"])
             except HTTPException as exc:
                 name = drive_file.get("title") or drive_file["id"]
                 raise HTTPException(exc.status_code, f"{name} · {exc.detail}") from None

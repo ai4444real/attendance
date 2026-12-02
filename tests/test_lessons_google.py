@@ -64,7 +64,7 @@ def test_republish_two_courses_with_one_protected_attachment_and_no_duplicates()
         operations.append((method, url))
         if "/drive/v3/" in url:
             if method == "GET":
-                return {"capabilities": {"canChangeItemDownloadRestriction": True}, "downloadRestrictions": {
+                return {"mimeType": "video/mp4", "capabilities": {"canChangeItemDownloadRestriction": True}, "downloadRestrictions": {
                     "itemDownloadRestriction": {"restrictedForReaders": restricted, "restrictedForWriters": restricted},
                 }}
             assert kwargs["json"]["downloadRestrictions"]["itemDownloadRestriction"] == {
@@ -99,7 +99,7 @@ def test_republish_two_courses_with_one_protected_attachment_and_no_duplicates()
     ):
         old = [lessons_google.sync_material(None, connection, cursor, item, course) for course in (red, blue)]
         assert len(materials) == 2
-        item["attachments"] = [{"drive_id": "pdf-test", "name": "Colori.pdf"}]
+        item["attachments"] = [{"drive_id": "video-test", "name": "Colori.mp4"}]
         current = [lessons_google.sync_material(None, connection, cursor, item, course) for course in (red, blue)]
         assert current != old
         assert current == [lessons_google.sync_material(None, connection, cursor, item, course) for course in (red, blue)]
@@ -107,7 +107,7 @@ def test_republish_two_courses_with_one_protected_attachment_and_no_duplicates()
     for published in materials.values():
         assert published["state"] == "PUBLISHED"
         assert published["title"] == published["description"] == "02.12.2026"
-        assert published["materials"] == [{"driveFile": {"driveFile": {"id": "pdf-test"}, "shareMode": "VIEW"}}]
+        assert published["materials"] == [{"driveFile": {"driveFile": {"id": "video-test"}, "shareMode": "VIEW"}}]
 
 
 def test_failed_drive_restriction_keeps_existing_publication():
@@ -117,9 +117,9 @@ def test_failed_drive_restriction_keeps_existing_publication():
     with (
         patch.object(lessons_google, "_classroom", return_value={
             "state": "DRAFT", "title": "02.12.2026",
-            "materials": [{"driveFile": {"driveFile": {"id": "pdf-test"}}}],
+            "materials": [{"driveFile": {"driveFile": {"id": "video-test"}}}],
         }) as classroom,
-        patch.object(lessons_google, "protect_attachment", side_effect=HTTPException(403, "Drive")),
+        patch.object(lessons_google, "protect_video_attachment", side_effect=HTTPException(403, "Drive")),
         pytest.raises(HTTPException, match="Drive"),
     ):
         lessons_google._finish_pending(None, Mock(), Mock(), uuid4(), course, "https://example.com", "signature")
@@ -130,6 +130,7 @@ def test_failed_drive_restriction_keeps_existing_publication():
 @pytest.mark.parametrize("protected", [True, False])
 def test_drive_file_without_owner_permissions_is_accepted_only_if_already_protected(protected):
     result = {
+        "mimeType": "video/mp4",
         "capabilities": {"canChangeItemDownloadRestriction": False},
         "downloadRestrictions": {
             "itemDownloadRestriction": {"restrictedForReaders": protected, "restrictedForWriters": protected},
@@ -137,8 +138,15 @@ def test_drive_file_without_owner_permissions_is_accepted_only_if_already_protec
     }
     with patch.object(lessons_google.google, "_google_request", return_value=result) as request:
         if protected:
-            lessons_google.protect_attachment(None, "pdf-test")
+            lessons_google.protect_video_attachment(None, "video-test")
         else:
             with pytest.raises(HTTPException, match="proprietario del file Drive"):
-                lessons_google.protect_attachment(None, "pdf-test")
+                lessons_google.protect_video_attachment(None, "video-test")
+    assert [call.args[1] for call in request.call_args_list] == ["GET"]
+
+
+def test_pdf_does_not_require_permission_to_change_download_restrictions():
+    result = {"mimeType": "application/pdf", "capabilities": {"canChangeItemDownloadRestriction": False}}
+    with patch.object(lessons_google.google, "_google_request", return_value=result) as request:
+        lessons_google.protect_video_attachment(None, "pdf-test")
     assert [call.args[1] for call in request.call_args_list] == ["GET"]
