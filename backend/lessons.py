@@ -60,6 +60,17 @@ def _require_write(request: Request) -> None:
         raise HTTPException(403, "Ricarica Lessons prima di salvare.")
 
 
+def connect_on_entry(request: Request) -> bool:
+    email = google.require_user(request)
+    if repository.google_grant(email):
+        return False
+    try:
+        google.oauth_settings()
+    except HTTPException:
+        return False
+    return True
+
+
 def _courses() -> list[dict]:
     catalog = PostgresAttendanceCourseCatalogRepository()
     descriptions = {course["id"]: course["description"] for course in catalog.list_logical_courses()}

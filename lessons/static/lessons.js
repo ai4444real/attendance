@@ -35,6 +35,11 @@
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) {
+            if (response.status === 401 && data?.google_connected) {
+                data.google_connected = false;
+                $("lesson-google").textContent = "Ricollega Google";
+                $("lesson-google").hidden = false;
+            }
             const detail = Array.isArray(result.detail) ? result.detail.map(item => item.msg).join(" · ") : result.detail;
             throw new Error(detail || "Impossibile completare l’operazione (HTTP " + response.status + ").");
         }
@@ -57,7 +62,7 @@
     }
 
     function renderLists() {
-        $("lesson-google").textContent = data.google_connected ? "Google collegato · Ricollega" : "Collega Google";
+        $("lesson-google").hidden = data.google_connected;
         const rows = data.lessons.map(lesson => {
             const row = document.createElement("tr");
             const title = document.createElement("td");

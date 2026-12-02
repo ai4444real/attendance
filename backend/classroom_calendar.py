@@ -98,7 +98,7 @@ def start_oauth(
         "state": state,
         "code_challenge": challenge,
         "code_challenge_method": "S256",
-        "prompt": "consent select_account" if lessons else "select_account",
+        "prompt": "consent" if lessons else "select_account",
         "login_hint": email,
         **({"access_type": "offline"} if lessons else {}),
     })
@@ -120,7 +120,11 @@ def finish_oauth(request: Request, code: str, state: str) -> RedirectResponse:
     verifier = request.cookies.get(VERIFIER_COOKIE, "")
     if not expected or not verifier or not hmac.compare_digest(expected.encode(), state.encode()):
         raise HTTPException(400, "Sessione OAuth scaduta. Riapri il collegamento a Google Calendar.")
+    return_fields = parse_qs(request.cookies.get(RETURN_COOKIE, ""))
+    is_lessons = return_fields.get("lessons") == ["1"]
     if not code:
+        if is_lessons:
+            return _lessons_oauth_return(connected=False)
         raise HTTPException(400, "Google Calendar non è stato autorizzato.")
     try:
         token_response = httpx.post(
@@ -137,17 +141,15 @@ def finish_oauth(request: Request, code: str, state: str) -> RedirectResponse:
     except (httpx.HTTPError, ValueError):
         raise HTTPException(502, "Impossibile completare il collegamento a Google Calendar.") from None
     scopes = frozenset(token.get("scope", "").split())
+    if is_lessons:
+        from .lessons_google import SCOPES, save_grant
+
+        if not token.get("access_token") or not token.get("refresh_token") or not SCOPES <= scopes:
+            return _lessons_oauth_return(connected=False)
+        save_grant(email, token, scopes)
+        return _lessons_oauth_return()
     if not token.get("access_token") or SCOPE not in scopes:
         raise HTTPException(403, "Consenti a Rebekko di gestire gli eventi Calendar.")
-    return_fields = parse_qs(request.cookies.get(RETURN_COOKIE, ""))
-    if return_fields.get("lessons") == ["1"]:
-        from .lessons_google import save_grant
-
-        save_grant(email, token, scopes)
-        response = RedirectResponse(LESSONS_URL, 303, headers={"Cache-Control": "no-store"})
-        for cookie in (STATE_COOKIE, VERIFIER_COOKIE, RETURN_COOKIE):
-            response.delete_cookie(cookie, path=SHEET_URL)
-        return response
     now = time.monotonic()
     for key, session in list(_sessions.items()):
         if session.expires_at <= now:
@@ -166,6 +168,14 @@ def finish_oauth(request: Request, code: str, state: str) -> RedirectResponse:
     response.delete_cookie(RETURN_COOKIE, path=SHEET_URL)
     response.set_cookie(SESSION_COOKIE, key, max_age=lifetime, path=SHEET_URL, httponly=True,
                         samesite="lax", secure=redirect_uri.startswith("https://"))
+    return response
+
+
+def _lessons_oauth_return(*, connected: bool = True) -> RedirectResponse:
+    location = LESSONS_URL if connected else LESSONS_URL + "?google_setup=skipped"
+    response = RedirectResponse(location, 303, headers={"Cache-Control": "no-store"})
+    for cookie in (STATE_COOKIE, VERIFIER_COOKIE, RETURN_COOKIE):
+        response.delete_cookie(cookie, path=SHEET_URL)
     return response
 
 

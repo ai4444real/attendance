@@ -839,8 +839,10 @@ app.include_router(lessons.router)
 
 
 @app.get(classroom_calendar.LESSONS_URL, include_in_schema=False)
-def utilities_lessons(request: Request):
+def utilities_lessons(request: Request, google_setup: str = ""):
     token = lessons.form_token(request)
+    if not google_setup and lessons.connect_on_entry(request):
+        return classroom_calendar.start_oauth(request, lessons=True)
     picker_key = os.getenv("REBEKKO_CLASSROOM_PICKER_API_KEY", "").strip()
     picker_client = os.getenv("REBEKKO_CLASSROOM_OAUTH_CLIENT_ID", "").strip()
     picker_project = os.getenv("REBEKKO_CLASSROOM_PICKER_PROJECT_NUMBER", "").strip() or picker_client.partition("-")[0]

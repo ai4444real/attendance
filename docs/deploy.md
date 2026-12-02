@@ -45,8 +45,8 @@ Prima di aprire Lessons per la prima volta, applica la migrazione
 Il deploy del codice non applica le migrazioni SQL.
 
 Lessons usa il client OAuth e Google Picker già configurati per Rebekko
-Classroom. Il primo collegamento Google richiede il consenso per Calendar,
-Classroom e i file scelti in Drive. Il token di rinnovo viene cifrato nel
+Classroom. Al primo accesso a Lessons, dopo il login, Google chiede il
+consenso per Calendar, Classroom e i file scelti in Drive. Il token di rinnovo viene cifrato nel
 database usando `LESSONS_GOOGLE_TOKEN_SECRET` o, se assente,
 `AUTH_SESSION_SECRET`. Un cambio della chiave richiede un nuovo collegamento.
 
