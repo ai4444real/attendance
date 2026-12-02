@@ -1,0 +1,41 @@
+#lessons-app {
+    --lesson-line: #dde5e7;
+    --lesson-ink: #183239;
+    --lesson-accent: #126052;
+    color: var(--lesson-ink);
+}
+
+#lessons-app [hidden] { display: none !important; }
+.lessons-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.lessons-toolbar nav { display: flex; gap: 8px; }
+.lessons-panel { background: #fff; border: 1px solid var(--lesson-line); border-radius: 14px; padding: 22px; }
+.lessons-panel h2 { margin: 0 0 12px; }
+.lessons-panel summary { cursor: pointer; margin: 16px 0; font-weight: 600; }
+#lessons-app button, #lessons-app input, #lessons-app select, #lessons-app textarea {
+    font: inherit; padding: 9px 12px; border: 1px solid #becdd1; border-radius: 7px; background: white; color: inherit;
+}
+#lessons-app button { cursor: pointer; }
+#lessons-app button:disabled { cursor: default; opacity: .55; }
+#lessons-app .lessons-primary, #lessons-app [aria-pressed="true"] {
+    background: var(--lesson-accent); border-color: var(--lesson-accent); color: white;
+}
+.lesson-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: end; }
+.lessons-wide { grid-column: 1 / -1; }
+.lesson-fields label, #lesson-form fieldset > label { display: grid; gap: 5px; font-weight: 600; }
+#lesson-form fieldset { border: 1px solid var(--lesson-line); border-radius: 9px; margin: 16px 0; padding: 12px; }
+#lesson-form legend { padding: 0 6px; font-weight: 700; }
+#lesson-targets { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 12px 0 6px; }
+#lesson-targets label { display: inline-flex; align-items: center; gap: 5px; }
+#lesson-attachments, #lesson-results { padding-left: 24px; }
+#lesson-attachments button { margin-left: 8px; }
+.lessons-actions { justify-content: flex-start; }
+.lessons-scroll { overflow-x: auto; }
+.lessons-scroll table { width: 100%; border-collapse: collapse; }
+.lessons-scroll th, .lessons-scroll td { text-align: left; border-bottom: 1px solid var(--lesson-line); padding: 11px 9px; }
+.lessons-scroll th { font-size: .9rem; color: #4b656d; }
+#lessons-notice { min-height: 1.4em; }
+#lessons-app .lessons-error { color: #a12424; font-weight: 600; }
+@media (max-width: 640px) {
+    .lesson-fields { grid-template-columns: minmax(0, 1fr); }
+    .lessons-panel { padding: 14px; }
+}

@@ -19,7 +19,9 @@ from fastapi.responses import RedirectResponse
 
 SHEET_URL = "/utilities/internal-tools/classroom-sheet"
 EVENT_URL = SHEET_URL + "/calendar"
+LESSONS_URL = "/utilities/internal-tools/lessons"
 SCOPE = "https://www.googleapis.com/auth/calendar.events"
+DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 CLASSROOM_SCOPES = frozenset({
     "https://www.googleapis.com/auth/classroom.topics",
     "https://www.googleapis.com/auth/classroom.courseworkmaterials",
@@ -76,7 +78,7 @@ def calendar_session(request: Request) -> CalendarSession | None:
 
 
 def start_oauth(
-    request: Request, *, classroom: bool = False, calendar_id: str = "", event_id: str = "",
+    request: Request, *, classroom: bool = False, lessons: bool = False, calendar_id: str = "", event_id: str = "",
 ) -> RedirectResponse:
     email = require_user(request)
     client_id, _, redirect_uri = oauth_settings()
@@ -84,8 +86,10 @@ def start_oauth(
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     scopes = {SCOPE}
-    if classroom:
+    if classroom or lessons:
         scopes.update(CLASSROOM_SCOPES)
+    if lessons:
+        scopes.add(DRIVE_FILE_SCOPE)
     params = urlencode({
         "client_id": client_id,
         "redirect_uri": redirect_uri,
@@ -94,12 +98,15 @@ def start_oauth(
         "state": state,
         "code_challenge": challenge,
         "code_challenge_method": "S256",
-        "prompt": "select_account",
+        "prompt": "consent select_account" if lessons else "select_account",
         "login_hint": email,
+        **({"access_type": "offline"} if lessons else {}),
     })
     response = RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + params, 303)
     response.headers["Cache-Control"] = "no-store"
-    return_query = urlencode({"calendar_id": calendar_id, "event_id": event_id}) if calendar_id and event_id else ""
+    return_query = "lessons=1" if lessons else (
+        urlencode({"calendar_id": calendar_id, "event_id": event_id}) if calendar_id and event_id else ""
+    )
     for name, value in ((STATE_COOKIE, state), (VERIFIER_COOKIE, verifier), (RETURN_COOKIE, return_query)):
         response.set_cookie(name, value, max_age=600, path=SHEET_URL, httponly=True,
                             samesite="lax", secure=redirect_uri.startswith("https://"))
@@ -111,7 +118,7 @@ def finish_oauth(request: Request, code: str, state: str) -> RedirectResponse:
     client_id, client_secret, redirect_uri = oauth_settings()
     expected = request.cookies.get(STATE_COOKIE, "")
     verifier = request.cookies.get(VERIFIER_COOKIE, "")
-    if not expected or not verifier or not hmac.compare_digest(expected, state):
+    if not expected or not verifier or not hmac.compare_digest(expected.encode(), state.encode()):
         raise HTTPException(400, "Sessione OAuth scaduta. Riapri il collegamento a Google Calendar.")
     if not code:
         raise HTTPException(400, "Google Calendar non è stato autorizzato.")
@@ -132,6 +139,15 @@ def finish_oauth(request: Request, code: str, state: str) -> RedirectResponse:
     scopes = frozenset(token.get("scope", "").split())
     if not token.get("access_token") or SCOPE not in scopes:
         raise HTTPException(403, "Consenti a Rebekko di gestire gli eventi Calendar.")
+    return_fields = parse_qs(request.cookies.get(RETURN_COOKIE, ""))
+    if return_fields.get("lessons") == ["1"]:
+        from .lessons_google import save_grant
+
+        save_grant(email, token, scopes)
+        response = RedirectResponse(LESSONS_URL, 303, headers={"Cache-Control": "no-store"})
+        for cookie in (STATE_COOKIE, VERIFIER_COOKIE, RETURN_COOKIE):
+            response.delete_cookie(cookie, path=SHEET_URL)
+        return response
     now = time.monotonic()
     for key, session in list(_sessions.items()):
         if session.expires_at <= now:
@@ -140,7 +156,6 @@ def finish_oauth(request: Request, code: str, state: str) -> RedirectResponse:
     key = secrets.token_urlsafe(32)
     lifetime = min(int(token["expires_in"]), 3600)
     _sessions[key] = CalendarSession(email, token["access_token"], now + lifetime, secrets.token_urlsafe(32), scopes)
-    return_fields = parse_qs(request.cookies.get(RETURN_COOKIE, ""))
     return_query = urlencode({
         field: return_fields[field][0] for field in ("calendar_id", "event_id") if field in return_fields
     })
@@ -185,7 +200,7 @@ def _google_request(
         except ValueError:
             message = None
         raise HTTPException(response.status_code, message or f"Google {service} ha rifiutato la richiesta.")
-    return response.json()
+    return response.json() if response.content else {}
 
 
 def load_event(request: Request, calendar_id: str, event_id: str) -> dict:

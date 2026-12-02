@@ -30,7 +30,7 @@ from urllib.parse import urlencode
 
 import httpx
 from dotenv import load_dotenv
-from backend import classroom_calendar
+from backend import classroom_calendar, lessons
 
 from backend.attendance_normalization.service import normalize_zoom_csv_file
 from backend.accounting_app.services import AccountingPredictionService, parse_accounting_amount
@@ -797,6 +797,10 @@ async def utilities_internal_tools():
     body_html = """
         <section>
             <div class="cards">
+                <a class="card" href="/utilities/internal-tools/lessons">
+                    <h2>Lessons</h2>
+                    <p>Programmazione delle lezioni, calendari e materiali Classroom.</p>
+                </a>
                 <a class="card" href="/utilities/internal-tools/classroom-sheet">
                     <h2>Foglio lezioni Classroom</h2>
                     <p>Consulta lezioni, corsi e pubblicazioni registrate nel foglio Google.</p>
@@ -826,6 +830,27 @@ async def utilities_internal_tools():
             body_html,
         ),
         headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
+app.include_router(lessons.router)
+
+
+@app.get(classroom_calendar.LESSONS_URL, include_in_schema=False)
+def utilities_lessons(request: Request):
+    token = lessons.form_token(request)
+    picker_key = os.getenv("REBEKKO_CLASSROOM_PICKER_API_KEY", "").strip()
+    picker_client = os.getenv("REBEKKO_CLASSROOM_OAUTH_CLIENT_ID", "").strip()
+    picker_project = os.getenv("REBEKKO_CLASSROOM_PICKER_PROJECT_NUMBER", "").strip() or picker_client.partition("-")[0]
+    body = Path(__file__).with_name("lessons_page.html").read_text(encoding="utf-8")
+    for name, value in {
+        "LESSONS_TOKEN": token, "PICKER_KEY": picker_key, "PICKER_CLIENT": picker_client, "PICKER_PROJECT": picker_project,
+    }.items():
+        body = body.replace("{{" + name + "}}", escape(value))
+    return HTMLResponse(
+        render_module_shell("Lessons", "Programmazione delle lezioni e pubblicazione su Google.", body),
+        headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex",
+                 "Referrer-Policy": "strict-origin-when-cross-origin"},
     )
 
 

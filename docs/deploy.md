@@ -38,6 +38,18 @@ cd /opt/rebekko/webapps
 - health check locale con retry su `127.0.0.1:8080`
 - health check pubblico finale su `https://rebekko.pnlevolution.com/health`
 
+## Attivazione di Lessons
+
+Prima di aprire Lessons per la prima volta, applica la migrazione
+`sql/schema/020_lessons.sql` al database applicativo con `ON_ERROR_STOP=1`.
+Il deploy del codice non applica le migrazioni SQL.
+
+Lessons usa il client OAuth e Google Picker già configurati per Rebekko
+Classroom. Il primo collegamento Google richiede il consenso per Calendar,
+Classroom e i file scelti in Drive. Il token di rinnovo viene cifrato nel
+database usando `LESSONS_GOOGLE_TOKEN_SECRET` o, se assente,
+`AUTH_SESSION_SECRET`. Un cambio della chiave richiede un nuovo collegamento.
+
 ## Primo allineamento server
 
 Se il server e' rimasto indietro e `git pull` si ferma per una modifica locale a

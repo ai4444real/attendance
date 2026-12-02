@@ -1,0 +1,94 @@
+<link rel="stylesheet" href="/utilities/static/lessons.css">
+<section id="lessons-app" data-token="{{LESSONS_TOKEN}}">
+    <div class="lessons-toolbar">
+        <nav aria-label="Lessons">
+            <button type="button" data-view="lessons" aria-pressed="true">Lezioni</button>
+            <button type="button" data-view="courses" aria-pressed="false">Corsi</button>
+        </nav>
+        <a href="/utilities/internal-tools/lessons/connect" id="lesson-google">Collega Google</a>
+    </div>
+    <p id="lessons-notice" role="status" aria-live="polite"></p>
+    <section id="lesson-list" class="lessons-panel">
+        <div class="lessons-toolbar">
+            <h2>Lezioni</h2>
+            <button type="button" class="lessons-primary" id="new-lesson">Nuova lezione</button>
+        </div>
+        <p id="lessons-empty">Caricamento lezioni…</p>
+        <div class="lessons-scroll" hidden id="lessons-table">
+            <table>
+                <thead><tr><th>Lezione</th><th>Data e orario</th><th>Docente e tutor</th><th>Corsi</th></tr></thead>
+                <tbody id="lesson-rows"></tbody>
+            </table>
+        </div>
+    </section>
+    <section id="lesson-editor" class="lessons-panel" hidden>
+        <div class="lessons-toolbar">
+            <h2 id="lesson-heading">Nuova lezione</h2>
+            <button type="button" id="close-lesson">Torna alle lezioni</button>
+        </div>
+        <form id="lesson-form">
+            <div class="lesson-fields">
+                <label>Titolo evento <input name="title" maxlength="100" required></label>
+                <label>Argomento <input name="topic" maxlength="500"></label>
+                <label class="lessons-wide">Descrizione evento <textarea name="description" rows="3"></textarea></label>
+                <label>Data <input name="lesson_date" type="date" required></label>
+                <div class="lesson-fields">
+                    <label>Inizio <input name="start_time" type="time" required></label>
+                    <label>Fine <input name="end_time" type="time" required></label>
+                </div>
+                <label>Docente <select name="teacher_id"></select></label>
+                <label>Tutor <select name="tutor_id"></select></label>
+            </div>
+            <fieldset>
+                <legend>Destinatari</legend>
+                <label>Corso di casa <select name="home_course" required></select></label>
+                <div id="lesson-targets"></div>
+                <small>Il corso di casa è il primo destinatario.</small>
+            </fieldset>
+            <fieldset>
+                <legend>Allegati</legend>
+                <ul id="lesson-attachments"></ul>
+                <div id="classroom-drive-picker" data-api-key="{{PICKER_KEY}}"
+                     data-client-id="{{PICKER_CLIENT}}" data-project-number="{{PICKER_PROJECT}}">
+                    <input type="hidden" name="drive_file_id">
+                    <input type="hidden" name="drive_file_name">
+                    <button type="button" data-open disabled>Aggiungi da Google Drive</button>
+                    <button type="button" data-remove hidden>Rimuovi selezione</button>
+                    <p data-selected hidden></p>
+                    <p data-status role="status"></p>
+                </div>
+                <small>La pubblicazione blocca download, stampa e copia sul file Drive, anche per gli editor.</small>
+            </fieldset>
+            <div class="lessons-toolbar lessons-actions">
+                <button type="submit" class="lessons-primary">Salva lezione</button>
+                <button type="button" data-sync="calendar" disabled>Crea o aggiorna eventi</button>
+                <button type="button" data-sync="classroom" disabled>Pubblica materiale</button>
+            </div>
+            <ul id="lesson-results" aria-live="polite"></ul>
+        </form>
+    </section>
+    <section id="course-list" class="lessons-panel" hidden>
+        <div class="lessons-toolbar"><h2>Corsi</h2></div>
+        <div class="lessons-scroll">
+            <table>
+                <thead><tr><th>Corso</th><th>Target</th><th>Descrizione</th><th>ID Classroom</th><th>ID calendario</th></tr></thead>
+                <tbody id="course-rows"></tbody>
+            </table>
+        </div>
+        <details>
+            <summary>Nuovo corso</summary>
+            <form id="course-form" class="lesson-fields">
+                <label>Nome <input name="name" required></label>
+                <label>Target <input name="key" required></label>
+                <label>Descrizione <input name="description"></label>
+                <label>ID Classroom <input name="classroom_id" inputmode="numeric" pattern="[0-9]+" required></label>
+                <label>ID calendario <input name="calendar_id" required></label>
+                <div><button type="submit" class="lessons-primary">Salva corso</button></div>
+            </form>
+        </details>
+    </section>
+</section>
+<script src="https://apis.google.com/js/api.js" defer></script>
+<script src="https://accounts.google.com/gsi/client" defer></script>
+<script src="/utilities/static/classroom-drive-picker.js?v=3" defer></script>
+<script src="/utilities/static/lessons.js" defer></script>

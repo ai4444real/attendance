@@ -43,6 +43,9 @@
                     if (action === picker.Action.PICKED) {
                         const file = result[picker.Response.DOCUMENTS][0];
                         updateSelection(file[picker.Document.ID], file[picker.Document.NAME]);
+                        container.dispatchEvent(new CustomEvent("drive-file-picked", {
+                            detail: {drive_id: fileId.value, name: fileName.value},
+                        }));
                     }
                     if (action === picker.Action.PICKED || action === picker.Action.CANCEL) open.focus();
                 })
@@ -104,6 +107,10 @@
     updateSelection(fileId.value, fileName.value);
     function unavailable() {
         status.textContent = "Impossibile caricare Google Picker. Ricarica la pagina e riprova.";
+    }
+    if (!container.dataset.apiKey || !container.dataset.clientId || !container.dataset.projectNumber) {
+        status.textContent = "Google Picker richiede la configurazione della chiave API sul server.";
+        return;
     }
     if (!window.gapi || !window.google?.accounts?.oauth2) {
         unavailable();
