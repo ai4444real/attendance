@@ -849,6 +849,7 @@ def utilities_lessons(request: Request, google_setup: str = ""):
     body = (LESSONS_DIR / "index.html").read_text(encoding="utf-8")
     for name, value in {
         "LESSONS_TOKEN": token, "PICKER_KEY": picker_key, "PICKER_CLIENT": picker_client, "PICKER_PROJECT": picker_project,
+        "PICKER_LOGIN_HINT": classroom_calendar.require_user(request),
     }.items():
         body = body.replace("{{" + name + "}}", escape(value))
     return HTMLResponse(

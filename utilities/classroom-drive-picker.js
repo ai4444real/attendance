@@ -13,6 +13,7 @@
     const scope = "https://www.googleapis.com/auth/drive.file";
     let driveToken;
     let expiresAt = 0;
+    let chooseAccount = false;
 
     function updateSelection(id, name) {
         fileId.value = id;
@@ -65,9 +66,11 @@
             client_id: container.dataset.clientId,
             scope,
             include_granted_scopes: false,
+            ...(container.dataset.loginHint ? {login_hint: container.dataset.loginHint, prompt: ""} : {}),
             callback: response => {
                 open.disabled = false;
                 if (response.error || !response.access_token || !oauth.hasGrantedAllScopes(response, scope)) {
+                    chooseAccount = Boolean(container.dataset.loginHint);
                     status.textContent = "Google Drive non autorizzato. Riprova con l’account che può aprire il file.";
                     return;
                 }
@@ -91,7 +94,7 @@
             }
             open.disabled = true;
             try {
-                client.requestAccessToken();
+                client.requestAccessToken(chooseAccount ? {prompt: "select_account", login_hint: ""} : {});
             } catch {
                 open.disabled = false;
                 status.textContent = "Impossibile avviare l’autorizzazione Google Drive.";
