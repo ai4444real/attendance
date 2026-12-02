@@ -89,11 +89,27 @@ def protect_attachment(session, drive_id: str) -> None:
         raise HTTPException(422, "Il riferimento al file Drive non è valido.")
     restriction = {"restrictedForReaders": True, "restrictedForWriters": True}
     endpoint = "https://www.googleapis.com/drive/v3/files/" + drive_id
-    params = {"supportsAllDrives": "true", "fields": "downloadRestrictions"}
-    result = google._google_request(
-        session, "PATCH", endpoint, service="Drive", params=params,
-        json={"downloadRestrictions": {"itemDownloadRestriction": restriction}},
+    params = {"supportsAllDrives": "true",
+              "fields": "downloadRestrictions,capabilities(canChangeItemDownloadRestriction)"}
+    result = google._google_request(session, "GET", endpoint, service="Drive", params=params)
+    current = result.get("downloadRestrictions", {}).get("itemDownloadRestriction", {})
+    if all(current.get(role) for role in restriction):
+        return
+    owner_error = (
+        "Il proprietario del file Drive o un organizzatore del Drive condiviso deve bloccare download, "
+        "stampa e copia per lettori ed editor. Poi riprova a pubblicare."
     )
+    if result.get("capabilities", {}).get("canChangeItemDownloadRestriction") is False:
+        raise HTTPException(403, owner_error)
+    try:
+        result = google._google_request(
+            session, "PATCH", endpoint, service="Drive", params=params,
+            json={"downloadRestrictions": {"itemDownloadRestriction": restriction}},
+        )
+    except HTTPException as exc:
+        if exc.status_code == 403 and "owner or an organizer" in str(exc.detail).casefold():
+            raise HTTPException(403, owner_error) from None
+        raise
     effective = result.get("downloadRestrictions", {}).get("effectiveDownloadRestrictionWithContext", {})
     if not effective:
         result = google._google_request(session, "GET", endpoint, service="Drive", params=params)
@@ -135,7 +151,12 @@ def _finish_pending(
         return
     if draft["state"] == "DRAFT":
         for attachment in draft.get("materials", []):
-            protect_attachment(session, attachment["driveFile"]["driveFile"]["id"])
+            drive_file = attachment["driveFile"]["driveFile"]
+            try:
+                protect_attachment(session, drive_file["id"])
+            except HTTPException as exc:
+                name = drive_file.get("title") or drive_file["id"]
+                raise HTTPException(exc.status_code, f"{name} · {exc.detail}") from None
         _classroom(session, "PATCH", pending_url, params={"updateMask": "state,description"},
                    json={"state": "PUBLISHED", "description": draft["title"]})
     elif draft["state"] != "PUBLISHED":

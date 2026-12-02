@@ -63,6 +63,10 @@ def test_republish_two_courses_with_one_protected_attachment_and_no_duplicates()
         nonlocal restricted
         operations.append((method, url))
         if "/drive/v3/" in url:
+            if method == "GET":
+                return {"capabilities": {"canChangeItemDownloadRestriction": True}, "downloadRestrictions": {
+                    "itemDownloadRestriction": {"restrictedForReaders": restricted, "restrictedForWriters": restricted},
+                }}
             assert kwargs["json"]["downloadRestrictions"]["itemDownloadRestriction"] == {
                 "restrictedForReaders": True, "restrictedForWriters": True,
             }
@@ -121,3 +125,20 @@ def test_failed_drive_restriction_keeps_existing_publication():
         lessons_google._finish_pending(None, Mock(), Mock(), uuid4(), course, "https://example.com", "signature")
     assert [call.args[1] for call in classroom.call_args_list] == ["GET"]
     assert course["material_id"] == "original" and course["pending_material_id"] == "draft"
+
+
+@pytest.mark.parametrize("protected", [True, False])
+def test_drive_file_without_owner_permissions_is_accepted_only_if_already_protected(protected):
+    result = {
+        "capabilities": {"canChangeItemDownloadRestriction": False},
+        "downloadRestrictions": {
+            "itemDownloadRestriction": {"restrictedForReaders": protected, "restrictedForWriters": protected},
+        },
+    }
+    with patch.object(lessons_google.google, "_google_request", return_value=result) as request:
+        if protected:
+            lessons_google.protect_attachment(None, "pdf-test")
+        else:
+            with pytest.raises(HTTPException, match="proprietario del file Drive"):
+                lessons_google.protect_attachment(None, "pdf-test")
+    assert [call.args[1] for call in request.call_args_list] == ["GET"]
