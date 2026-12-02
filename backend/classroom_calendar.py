@@ -24,7 +24,6 @@ CLASSROOM_SCOPES = frozenset({
     "https://www.googleapis.com/auth/classroom.topics",
     "https://www.googleapis.com/auth/classroom.courseworkmaterials",
 })
-DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.metadata.readonly"
 STATE_COOKIE = "rebekko_calendar_oauth_state"
 VERIFIER_COOKIE = "rebekko_calendar_oauth_verifier"
 RETURN_COOKIE = "rebekko_calendar_oauth_return"
@@ -77,7 +76,7 @@ def calendar_session(request: Request) -> CalendarSession | None:
 
 
 def start_oauth(
-    request: Request, *, classroom: bool = False, drive: bool = False, calendar_id: str = "", event_id: str = "",
+    request: Request, *, classroom: bool = False, calendar_id: str = "", event_id: str = "",
 ) -> RedirectResponse:
     email = require_user(request)
     client_id, _, redirect_uri = oauth_settings()
@@ -85,10 +84,8 @@ def start_oauth(
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     scopes = {SCOPE}
-    if classroom or drive:
+    if classroom:
         scopes.update(CLASSROOM_SCOPES)
-    if drive:
-        scopes.add(DRIVE_SCOPE)
     params = urlencode({
         "client_id": client_id,
         "redirect_uri": redirect_uri,
@@ -271,26 +268,6 @@ def _classroom_items(session: CalendarSession, url: str, key: str):
         if not page.get("nextPageToken"):
             break
         params = {"pageToken": page["nextPageToken"]}
-
-
-def drive_files(request: Request, folder: str, page_token: str) -> dict:
-    session = calendar_session(request)
-    if not session or DRIVE_SCOPE not in session.scopes:
-        raise HTTPException(403, "Autorizza Google Drive per sfogliare i file.")
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", folder):
-        raise HTTPException(422, "Cartella Drive non valida.")
-    parent_query = "sharedWithMe" if folder == "sharedWithMe" else f"'{folder}' in parents"
-    params = {
-        "q": f"trashed = false and ({parent_query})",
-        "fields": "nextPageToken,files(id,name,mimeType,shortcutDetails(targetId,targetMimeType))",
-        "orderBy": "folder,name_natural",
-        "pageSize": 100,
-        "supportsAllDrives": "true",
-        "includeItemsFromAllDrives": "true",
-    }
-    if page_token:
-        params["pageToken"] = page_token
-    return _google_request(session, "GET", "https://www.googleapis.com/drive/v3/files", service="Drive", params=params)
 
 
 def publish_material(

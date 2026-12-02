@@ -919,10 +919,10 @@ def utilities_classroom_calendar(request: Request, calendar_id: str = "", event_
 
 @app.get(classroom_calendar.SHEET_URL + "/oauth/start", include_in_schema=False)
 def utilities_classroom_calendar_oauth_start(
-    request: Request, classroom: bool = False, drive: bool = False, calendar_id: str = "", event_id: str = "",
+    request: Request, classroom: bool = False, calendar_id: str = "", event_id: str = "",
 ):
     return classroom_calendar.start_oauth(
-        request, classroom=classroom, drive=drive, calendar_id=calendar_id, event_id=event_id,
+        request, classroom=classroom, calendar_id=calendar_id, event_id=event_id,
     )
 
 
@@ -1000,15 +1000,6 @@ def utilities_classroom_calendar_publish(
     if link.startswith("https://classroom.google.com/"):
         result += f'<p><a href="{escape(link)}">Apri il materiale in Google Classroom</a></p>'
     return _render_classroom_calendar(request, values, publish_notice=result)
-
-
-@app.get(classroom_calendar.EVENT_URL + "/drive-files", include_in_schema=False)
-def utilities_classroom_calendar_drive_files(request: Request, folder: str = "root", page_token: str = ""):
-    try:
-        result = classroom_calendar.drive_files(request, folder, page_token)
-    except HTTPException as exc:
-        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers={"Cache-Control": "no-store"})
-    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 def _render_classroom_calendar(
@@ -1092,34 +1083,30 @@ def _render_classroom_calendar(
                 f'{escape(label)} · {escape(identifier)}</option>'
                 for identifier, label in course_options.items()
             )
-            if classroom_calendar.DRIVE_SCOPE in session.scopes:
+            picker_key = os.getenv("REBEKKO_CLASSROOM_PICKER_API_KEY", "").strip()
+            picker_client = os.getenv("REBEKKO_CLASSROOM_OAUTH_CLIENT_ID", "").strip()
+            # Google-issued web client IDs start with the Cloud project number.
+            picker_project = os.getenv("REBEKKO_CLASSROOM_PICKER_PROJECT_NUMBER", "").strip()
+            if not picker_project:
+                picker_project = picker_client.partition("-")[0]
+            if picker_key and picker_client and picker_project.isdigit():
                 drive_picker = f"""
-                    <div id="classroom-drive-picker" data-url="{classroom_calendar.EVENT_URL}/drive-files">
+                    <div id="classroom-drive-picker" data-api-key="{escape(picker_key)}"
+                         data-client-id="{escape(picker_client)}" data-project-number="{escape(picker_project)}">
                         <input type="hidden" name="drive_file_id" value="{escape(fields.get('drive_file_id', ''))}">
                         <input type="hidden" name="drive_file_name" value="{escape(fields.get('drive_file_name', ''))}">
-                        <p data-selected aria-live="polite"></p>
+                        <button type="button" data-open disabled>Scegli da Google Drive</button>
                         <button type="button" data-remove hidden>Rimuovi allegato</button>
-                        <details>
-                            <summary>Sfoglia Google Drive</summary>
-                            <p>
-                                <button type="button" data-root="root">Il mio Drive</button>
-                                <button type="button" data-root="sharedWithMe">Condivisi con me</button>
-                                <button type="button" data-up hidden>Cartella superiore</button>
-                            </p>
-                            <p data-folder></p>
-                            <p data-status role="status"></p>
-                            <ul data-files></ul>
-                            <button type="button" data-more hidden>Mostra altri file</button>
-                        </details>
+                        <p data-selected aria-live="polite"></p>
+                        <p data-status role="status"></p>
                         <small>Il file viene incluso in una nuova pubblicazione se quella esistente ha allegati diversi.</small>
                     </div>
-                    <script src="/utilities/static/classroom-drive-picker.js" defer></script>
+                    <script src="https://apis.google.com/js/api.js" defer></script>
+                    <script src="https://accounts.google.com/gsi/client" defer></script>
+                    <script src="/utilities/static/classroom-drive-picker.js?v=2" defer></script>
                 """
             else:
-                drive_oauth_url = oauth_url + "?" + urlencode({
-                    "drive": "true", "calendar_id": fields["calendar_id"], "event_id": fields["event_id"],
-                })
-                drive_picker = f'<p><a href="{escape(drive_oauth_url)}">Autorizza Google Drive per scegliere un allegato</a></p>'
+                drive_picker = "<p>Google Picker richiede la configurazione della chiave API sul server.</p>"
             publish_form = f"""
                 <form class="calendar-form" method="post" action="{classroom_calendar.EVENT_URL}/publish#classroom-publication">
                     <input type="hidden" name="form_token" value="{escape(session.form_token)}">
@@ -1194,7 +1181,10 @@ def _render_classroom_calendar(
     return HTMLResponse(
         render_module_shell("Crea evento Google Calendar", "Orari in Europe/Zurich.", form),
         status_code=status,
-        headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer"},
+        headers={
+            "Cache-Control": "no-store", "X-Robots-Tag": "noindex",
+            "Referrer-Policy": "strict-origin-when-cross-origin",
+        },
     )
 
 

@@ -1,99 +1,118 @@
 (() => {
     "use strict";
 
-    const picker = document.querySelector("#classroom-drive-picker");
-    if (!picker) return;
+    const container = document.querySelector("#classroom-drive-picker");
+    if (!container) return;
 
-    const details = picker.querySelector("details");
-    const status = picker.querySelector("[data-status]");
-    const files = picker.querySelector("[data-files]");
-    const folderName = picker.querySelector("[data-folder]");
-    const up = picker.querySelector("[data-up]");
-    const more = picker.querySelector("[data-more]");
-    const remove = picker.querySelector("[data-remove]");
-    const selected = picker.querySelector("[data-selected]");
-    const fileId = picker.querySelector("[name=drive_file_id]");
-    const fileName = picker.querySelector("[name=drive_file_name]");
-    const folderType = "application/vnd.google-apps.folder";
-    let path = [{id: "root", name: "Il mio Drive"}];
-    let nextPage = "";
-    let pending;
+    const open = container.querySelector("[data-open]");
+    const remove = container.querySelector("[data-remove]");
+    const status = container.querySelector("[data-status]");
+    const selected = container.querySelector("[data-selected]");
+    const fileId = container.querySelector("[name=drive_file_id]");
+    const fileName = container.querySelector("[name=drive_file_name]");
+    const scope = "https://www.googleapis.com/auth/drive.file";
+    let driveToken;
+    let expiresAt = 0;
 
     function updateSelection(id, name) {
         fileId.value = id;
         fileName.value = name;
-        selected.textContent = id ? `Allegato selezionato: ${name || id}` : "Nessun allegato selezionato.";
+        selected.textContent = id ? "Allegato selezionato: " + (name || id) : "Nessun allegato selezionato.";
         remove.hidden = !id;
     }
 
-    function addFile(file) {
-        const id = file.shortcutDetails?.targetId || file.id;
-        const isFolder = (file.shortcutDetails?.targetMimeType || file.mimeType) === folderType;
-        const item = document.createElement("li");
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = isFolder ? `Apri cartella: ${file.name}` : file.name;
-        button.addEventListener("click", () => {
-            if (isFolder) {
-                path.push({id, name: file.name});
-                loadFiles();
-            } else {
-                updateSelection(id, file.name);
-                details.open = false;
-                remove.focus();
+    function initialize() {
+        const picker = window.google.picker;
+        const oauth = window.google.accounts.oauth2;
+
+        function showPicker() {
+            const view = () => new picker.DocsView(picker.ViewId.DOCS)
+                .setIncludeFolders(true)
+                .setSelectFolderEnabled(false)
+                .setMode(picker.DocsViewMode.LIST);
+            new picker.PickerBuilder()
+                .addView(view())
+                .addView(view().setEnableDrives(true))
+                .setOAuthToken(driveToken)
+                .setDeveloperKey(container.dataset.apiKey)
+                .setAppId(container.dataset.projectNumber)
+                .setOrigin(window.location.origin)
+                .setLocale("it")
+                .setCallback(result => {
+                    const action = result[picker.Response.ACTION];
+                    if (action === picker.Action.PICKED) {
+                        const file = result[picker.Response.DOCUMENTS][0];
+                        updateSelection(file[picker.Document.ID], file[picker.Document.NAME]);
+                    }
+                    if (action === picker.Action.PICKED || action === picker.Action.CANCEL) open.focus();
+                })
+                .build()
+                .setVisible(true);
+        }
+
+        function openPickerIfReady() {
+            try {
+                showPicker();
+            } catch {
+                status.textContent = "Impossibile aprire Google Picker.";
+            }
+        }
+
+        const client = oauth.initTokenClient({
+            client_id: container.dataset.clientId,
+            scope,
+            include_granted_scopes: false,
+            callback: response => {
+                open.disabled = false;
+                if (response.error || !response.access_token || !oauth.hasGrantedAllScopes(response, scope)) {
+                    status.textContent = "Google Drive non autorizzato. Riprova con l’account che può aprire il file.";
+                    return;
+                }
+                driveToken = response.access_token;
+                expiresAt = Date.now() + Number(response.expires_in || 0) * 1000;
+                status.textContent = "";
+                openPickerIfReady();
+            },
+            error_callback: error => {
+                open.disabled = false;
+                status.textContent = error.type === "popup_closed"
+                    ? "Autorizzazione Google annullata."
+                    : "Non è stato possibile aprire la finestra di autorizzazione Google.";
+            },
+        });
+        open.addEventListener("click", () => {
+            status.textContent = "";
+            if (driveToken && Date.now() + 30000 < expiresAt) {
+                openPickerIfReady();
+                return;
+            }
+            open.disabled = true;
+            try {
+                client.requestAccessToken();
+            } catch {
+                open.disabled = false;
+                status.textContent = "Impossibile avviare l’autorizzazione Google Drive.";
             }
         });
-        item.append(button);
-        files.append(item);
+        open.disabled = false;
     }
 
-    async function loadFiles(page = "") {
-        pending?.abort();
-        const request = new AbortController();
-        pending = request;
-        const folder = path[path.length - 1];
-        folderName.textContent = path.map(entry => entry.name).join(" / ");
-        up.hidden = path.length < 2;
-        more.hidden = true;
-        if (!page) files.replaceChildren();
-        status.textContent = "Caricamento…";
-        const query = new URLSearchParams({folder: folder.id, page_token: page});
-        try {
-            const response = await fetch(`${picker.dataset.url}?${query}`, {
-                signal: request.signal,
-                headers: {Accept: "application/json"},
-            });
-            const data = await response.json();
-            if (!response.ok) throw new Error(data.detail || "Impossibile leggere Google Drive.");
-            if (request.signal.aborted) return;
-            (data.files || []).forEach(addFile);
-            nextPage = data.nextPageToken || "";
-            more.hidden = !nextPage;
-            status.textContent = files.children.length || nextPage ? "" : "Nessun file in questa posizione.";
-        } catch (error) {
-            if (request.signal.aborted) return;
-            status.textContent = error.message;
-            more.hidden = !page;
-        }
-    }
-
-    details.addEventListener("toggle", () => {
-        if (details.open && !pending) loadFiles();
-    });
-    picker.querySelectorAll("[data-root]").forEach(button => {
-        button.addEventListener("click", () => {
-            path = [{id: button.dataset.root, name: button.textContent}];
-            loadFiles();
-        });
-    });
-    up.addEventListener("click", () => {
-        path.pop();
-        loadFiles();
-    });
-    more.addEventListener("click", () => loadFiles(nextPage));
     remove.addEventListener("click", () => {
         updateSelection("", "");
-        details.querySelector("summary").focus();
+        open.focus();
     });
     updateSelection(fileId.value, fileName.value);
+    function unavailable() {
+        status.textContent = "Impossibile caricare Google Picker. Ricarica la pagina e riprova.";
+    }
+    if (!window.gapi || !window.google?.accounts?.oauth2) {
+        unavailable();
+        return;
+    }
+    window.gapi.load("picker", {
+        callback: initialize,
+        onerror: unavailable,
+        timeout: 10000,
+        ontimeout: unavailable,
+    });
 })();
