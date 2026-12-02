@@ -1008,7 +1008,7 @@ def _render_classroom_calendar(
         service_account_file=GOOGLE_SERVICE_ACCOUNT_FILE,
     )
     fields = values or {}
-    options = []
+    calendar_options = {}
     course_options = {}
     matching_courses = set()
     try:
@@ -1016,6 +1016,7 @@ def _render_classroom_calendar(
         headers = [str(value).strip().lower() for value in header]
         key_index, calendar_index = headers.index("target_key"), headers.index("calendar_id")
         course_index = headers.index("classroom_course_id") if "classroom_course_id" in headers else None
+        name_index = headers.index("folder") if "folder" in headers else None
         for course in courses:
             if key_index >= len(course):
                 continue
@@ -1026,7 +1027,8 @@ def _render_classroom_calendar(
             if calendar:
                 if values is None and key.casefold() == "rosso":
                     fields["calendar_id"] = calendar
-                options.append(f'<option value="{escape(calendar)}">{escape(key)}</option>')
+                name = str(course[name_index]).strip() if name_index is not None and name_index < len(course) else ""
+                calendar_options.setdefault(calendar, name or key)
             if course_index is not None and course_index < len(course):
                 course_id = str(course[course_index]).strip()
                 if course_id:
@@ -1035,14 +1037,34 @@ def _render_classroom_calendar(
                         matching_courses.add(course_id)
     except Exception as exc:
         logging.getLogger(__name__).warning("Calendar course list unavailable (%s)", type(exc).__name__)
-    catalog_message = (
-        "Scegli un corso dal menu o digita l’ID del calendario."
-        if options else "Elenco corsi non disponibile. Puoi digitare direttamente l’ID del calendario."
-    )
     oauth_url = classroom_calendar.SHEET_URL + "/oauth/start"
     editing = bool(fields.get("event_id"))
     event_label = "Salva modifiche" if editing else "Crea evento"
-    calendar_value = escape(fields.get("calendar_id", ""))
+    calendar_id = fields.get("calendar_id", "").strip()
+    calendar_value = escape(calendar_id)
+    if calendar_options:
+        if calendar_id and calendar_id not in calendar_options:
+            calendar_options[calendar_id] = "Calendario dell’evento"
+        choices = "".join(
+            f'<option value="{escape(identifier)}" {"selected" if identifier == calendar_id else ""}>'
+            f'{escape(label)}</option>'
+            for identifier, label in sorted(calendar_options.items(), key=lambda option: option[1].casefold())
+        )
+        calendar_picker = f"""
+            <select name="calendar_id" required>
+                <option value="">Scegli il corso</option>
+                {choices}
+            </select>
+        """
+    else:
+        calendar_picker = f"""
+            <input name="calendar_id" required value="{calendar_value}">
+            <small>Elenco corsi non disponibile. Puoi inserire l’ID del calendario.</small>
+        """
+    event_calendar_field = calendar_picker
+    if editing:
+        label = escape(calendar_options.get(calendar_id, "Calendario dell’evento"))
+        event_calendar_field = f'<input type="hidden" name="calendar_id" value="{calendar_value}"><span>{label}</span>'
     publish_form = ""
     if editing and session:
         if session.can_publish:
@@ -1096,12 +1118,10 @@ def _render_classroom_calendar(
         <p><a href="{classroom_calendar.SHEET_URL}">Torna al foglio lezioni Classroom</a></p>
         {notice}
         <p><a href="{oauth_url}">{"Cambia account Google" if connected else "Collega Google Calendar"}</a></p>
-        <datalist id="classroom-calendars">{"".join(options)}</datalist>
         <details {"open" if fields.get("lookup_id") and not editing else ""}>
             <summary>Carica un evento esistente</summary>
             <form class="calendar-form" method="get" action="{classroom_calendar.EVENT_URL}">
-                <label>Calendario <input name="calendar_id" list="classroom-calendars" required
-                                         value="{calendar_value}"></label>
+                <label>Calendario {calendar_picker}</label>
                 <label>ID evento <input name="event_id" required
                                         value="{escape(fields.get('lookup_id', fields.get('event_id', '')))}"></label>
                 <button type="submit" {"" if connected else "disabled"}>Carica evento</button>
@@ -1112,11 +1132,7 @@ def _render_classroom_calendar(
             <input type="hidden" name="form_token" value="{escape(session.form_token) if session else ''}">
             <input type="hidden" name="event_id" value="{escape(fields.get('event_id', ''))}">
             <input type="hidden" name="etag" value="{escape(fields.get('etag', ''))}">
-            <label>Calendario
-                <input name="calendar_id" list="classroom-calendars" required
-                       value="{calendar_value}" aria-describedby="calendar-help" {"readonly" if editing else ""}>
-                <small id="calendar-help">{"Calendario dell’evento caricato." if editing else catalog_message}</small>
-            </label>
+            <label>Calendario {event_calendar_field}</label>
             <label>Titolo <input name="title" required value="{escape(fields.get('title', ''))}"></label>
             <label>Descrizione <textarea name="description" rows="3">{escape(fields.get('description', ''))}</textarea></label>
             <div class="calendar-hours">
