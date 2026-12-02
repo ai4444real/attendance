@@ -2,12 +2,13 @@
 
 from datetime import date, time
 import hmac
+import json
 import os
 import re
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
@@ -168,19 +169,43 @@ def save_lesson(request: Request, lesson: LessonInput, lesson_id: UUID | None = 
 
 
 @router.post("/items/{lesson_id}/sync/{operation}")
-def synchronize(request: Request, lesson_id: UUID, operation: str):
+def synchronize(request: Request, lesson_id: UUID, operation: str, stream: bool = False):
     _require_write(request)
     email = google.require_user(request)
     if operation not in ("calendar", "classroom"):
         raise HTTPException(404, "Operazione non disponibile.")
-    session = lessons_google.google_session(email)
+    progress = _sync_progress(email, lesson_id, operation)
+    if stream:
+        return StreamingResponse(
+            (json.dumps(update, ensure_ascii=False) + "\n" for update in progress),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
+        )
     results = []
+    for update in progress:
+        if update["type"] == "error":
+            raise HTTPException(update["status"], update["message"])
+        if update["type"] == "result":
+            results.append(update["result"])
+    return JSONResponse({"results": results})
+
+
+def _sync_progress(email: str, lesson_id: UUID, operation: str):
+    yield {"type": "connecting"}
+    try:
+        session = lessons_google.google_session(email)
+    except HTTPException as exc:
+        yield {"type": "error", "status": exc.status_code, "message": str(exc.detail)}
+        return
     with repository.locked_lesson(lesson_id) as (connection, cursor):
         lesson = repository.read_lesson(cursor, lesson_id)
         if not lesson:
-            raise HTTPException(404, "Lezione non trovata.")
-        for target in lesson["targets"]:
+            yield {"type": "error", "status": 404, "message": "Lezione non trovata."}
+            return
+        targets = lesson["targets"]
+        for index, target in enumerate(targets, 1):
             result = {"course": target["course_label"]}
+            yield {"type": "working", "course": result["course"], "index": index, "total": len(targets)}
             try:
                 if operation == "calendar":
                     event_id = lessons_google.sync_event(session, lesson, target)
@@ -191,5 +216,5 @@ def synchronize(request: Request, lesson_id: UUID, operation: str):
                     result["id"] = lessons_google.sync_material(session, connection, cursor, lesson, target)
             except HTTPException as exc:
                 result["error"] = str(exc.detail)
-            results.append(result)
-    return JSONResponse({"results": results})
+            yield {"type": "result", "result": result}
+    yield {"type": "done"}

@@ -26,6 +26,13 @@
         notice.classList.toggle("lessons-error", error);
     }
 
+    function reconnectIfNeeded(status) {
+        if (status !== 401 || !data?.google_connected) return;
+        data.google_connected = false;
+        $("lesson-google").textContent = "Ricollega Google";
+        $("lesson-google").hidden = false;
+    }
+
     async function api(path, method = "GET", body) {
         const response = await fetch(endpoint + path, {
             method,
@@ -35,15 +42,78 @@
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) {
-            if (response.status === 401 && data?.google_connected) {
-                data.google_connected = false;
-                $("lesson-google").textContent = "Ricollega Google";
-                $("lesson-google").hidden = false;
-            }
+            reconnectIfNeeded(response.status);
             const detail = Array.isArray(result.detail) ? result.detail.map(item => item.msg).join(" · ") : result.detail;
             throw new Error(detail || "Impossibile completare l’operazione (HTTP " + response.status + ").");
         }
         return result;
+    }
+
+    function showProgress(message = "", error = false) {
+        const node = $("lesson-progress");
+        node.textContent = message;
+        node.hidden = !message;
+        node.classList.toggle("lessons-error", error);
+    }
+
+    async function syncWithProgress(operation) {
+        const response = await fetch(endpoint + "/items/" + lessonId + "/sync/" + operation + "?stream=true", {
+            method: "POST",
+            headers: {"Accept": "application/x-ndjson", "X-Lessons-CSRF": app.dataset.token},
+            cache: "no-store",
+        });
+        if (!response.ok) {
+            reconnectIfNeeded(response.status);
+            const error = await response.json().catch(() => ({}));
+            throw new Error(error.detail || "Impossibile avviare la sincronizzazione.");
+        }
+        if (!response.body) throw new Error("Aggiornamenti non disponibili. Verifica l’esito prima di riprovare.");
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let confirmed = 0;
+        let failed = 0;
+        let completed = false;
+
+        function update(message) {
+            if (message.type === "connecting") {
+                showProgress("Connessione a Google…");
+            } else if (message.type === "working") {
+                const action = operation === "calendar" ? "Aggiorno il calendario" : "Pubblico il materiale";
+                showProgress(action + " per " + message.course + " (" + message.index + " di " + message.total + ")…");
+            } else if (message.type === "result") {
+                const item = message.result;
+                const row = element("li", item.course + " · " + (item.error || "Fatto"));
+                row.classList.toggle("lessons-error", Boolean(item.error));
+                $("lesson-results").append(row);
+                if (item.error) failed++;
+                else confirmed++;
+            } else if (message.type === "done") {
+                completed = true;
+            } else if (message.type === "error") {
+                reconnectIfNeeded(message.status);
+                throw new Error(message.message);
+            }
+        }
+
+        try {
+            while (true) {
+                const {value, done} = await reader.read();
+                buffer += decoder.decode(value, {stream: !done});
+                const lines = buffer.split("\n");
+                buffer = lines.pop();
+                for (const line of lines) {
+                    if (line.trim()) update(JSON.parse(line));
+                }
+                if (done) break;
+            }
+        } finally {
+            reader.releaseLock();
+        }
+        if (!completed) throw new Error("Aggiornamento interrotto. Sono visibili solo gli esiti già ricevuti.");
+        const total = confirmed + failed;
+        showProgress(failed ? "Completati " + confirmed + " di " + total + " corsi. Controlla gli esiti." :
+            "Fatto. " + (total === 1 ? "Un corso confermato." : total + " corsi confermati."), Boolean(failed));
     }
 
     function view(name) {
@@ -120,6 +190,7 @@
         view("editor");
         form.reset();
         $("lesson-heading").textContent = lessonId ? lesson.title : "Nuova lezione";
+        showProgress();
         $("lesson-results").replaceChildren();
         for (const role of ["teacher_id", "tutor_id"]) {
             field(role).replaceChildren(new Option("Scegli", ""), ...data.instructors.map(person => new Option(person.name, person.id)));
@@ -203,15 +274,15 @@
         if (!form.reportValidity()) return;
         run(async () => {
             $("lesson-results").replaceChildren();
-            await save();
-            notify(button.dataset.sync === "calendar" ? "Aggiornamento dei calendari…" : "Pubblicazione su Classroom…");
-            const response = await api("/items/" + lessonId + "/sync/" + button.dataset.sync, "POST");
-            $("lesson-results").replaceChildren(...response.results.map(item => {
-                const row = element("li", item.course + " · " + (item.error || "Confermato"));
-                row.classList.toggle("lessons-error", Boolean(item.error));
-                return row;
-            }));
-            notify(response.results.some(item => item.error) ? "Controlla gli esiti per corso." : "Operazione completata.");
+            showProgress("Salvataggio della lezione…");
+            try {
+                await save();
+                showProgress("Connessione a Google…");
+                await syncWithProgress(button.dataset.sync);
+            } catch (error) {
+                showProgress(error.message, true);
+                return;
+            }
             await refresh();
         });
     }));
