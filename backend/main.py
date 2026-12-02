@@ -919,9 +919,11 @@ def utilities_classroom_calendar(request: Request, calendar_id: str = "", event_
 
 @app.get(classroom_calendar.SHEET_URL + "/oauth/start", include_in_schema=False)
 def utilities_classroom_calendar_oauth_start(
-    request: Request, classroom: bool = False, calendar_id: str = "", event_id: str = "",
+    request: Request, classroom: bool = False, drive: bool = False, calendar_id: str = "", event_id: str = "",
 ):
-    return classroom_calendar.start_oauth(request, classroom=classroom, calendar_id=calendar_id, event_id=event_id)
+    return classroom_calendar.start_oauth(
+        request, classroom=classroom, drive=drive, calendar_id=calendar_id, event_id=event_id,
+    )
 
 
 @app.get(classroom_calendar.SHEET_URL + "/oauth/callback", include_in_schema=False)
@@ -970,15 +972,20 @@ def utilities_classroom_calendar_publish(
     event_id: str = Form(...),
     course_id: str = Form(""),
     manual_course_id: str = Form(""),
+    drive_file_id: str = Form(""),
+    drive_file_name: str = Form(""),
     form_token: str = Form(""),
 ):
     classroom_calendar.require_user(request)
     course_id = manual_course_id.strip() or course_id.strip()
-    values = {"calendar_id": calendar_id, "lookup_id": event_id, "course_id": course_id}
+    values = {
+        "calendar_id": calendar_id, "lookup_id": event_id, "course_id": course_id,
+        "drive_file_id": drive_file_id, "drive_file_name": drive_file_name,
+    }
     try:
         event = classroom_calendar.load_event(request, calendar_id, event_id)
         values.update(classroom_calendar.event_fields(event))
-        material, created = classroom_calendar.publish_material(request, event, course_id, form_token)
+        material, created = classroom_calendar.publish_material(request, event, course_id, form_token, drive_file_id)
     except HTTPException as exc:
         error = f'<p role="alert">{escape(str(exc.detail))}</p>'
         if "event_id" in values:
@@ -993,6 +1000,15 @@ def utilities_classroom_calendar_publish(
     if link.startswith("https://classroom.google.com/"):
         result += f'<p><a href="{escape(link)}">Apri il materiale in Google Classroom</a></p>'
     return _render_classroom_calendar(request, values, publish_notice=result)
+
+
+@app.get(classroom_calendar.EVENT_URL + "/drive-files", include_in_schema=False)
+def utilities_classroom_calendar_drive_files(request: Request, folder: str = "root", page_token: str = ""):
+    try:
+        result = classroom_calendar.drive_files(request, folder, page_token)
+    except HTTPException as exc:
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers={"Cache-Control": "no-store"})
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 def _render_classroom_calendar(
@@ -1076,6 +1092,34 @@ def _render_classroom_calendar(
                 f'{escape(label)} · {escape(identifier)}</option>'
                 for identifier, label in course_options.items()
             )
+            if classroom_calendar.DRIVE_SCOPE in session.scopes:
+                drive_picker = f"""
+                    <div id="classroom-drive-picker" data-url="{classroom_calendar.EVENT_URL}/drive-files">
+                        <input type="hidden" name="drive_file_id" value="{escape(fields.get('drive_file_id', ''))}">
+                        <input type="hidden" name="drive_file_name" value="{escape(fields.get('drive_file_name', ''))}">
+                        <p data-selected aria-live="polite"></p>
+                        <button type="button" data-remove hidden>Rimuovi allegato</button>
+                        <details>
+                            <summary>Sfoglia Google Drive</summary>
+                            <p>
+                                <button type="button" data-root="root">Il mio Drive</button>
+                                <button type="button" data-root="sharedWithMe">Condivisi con me</button>
+                                <button type="button" data-up hidden>Cartella superiore</button>
+                            </p>
+                            <p data-folder></p>
+                            <p data-status role="status"></p>
+                            <ul data-files></ul>
+                            <button type="button" data-more hidden>Mostra altri file</button>
+                        </details>
+                        <small>Il file viene incluso in una nuova pubblicazione se quella esistente ha allegati diversi.</small>
+                    </div>
+                    <script src="/utilities/static/classroom-drive-picker.js" defer></script>
+                """
+            else:
+                drive_oauth_url = oauth_url + "?" + urlencode({
+                    "drive": "true", "calendar_id": fields["calendar_id"], "event_id": fields["event_id"],
+                })
+                drive_picker = f'<p><a href="{escape(drive_oauth_url)}">Autorizza Google Drive per scegliere un allegato</a></p>'
             publish_form = f"""
                 <form class="calendar-form" method="post" action="{classroom_calendar.EVENT_URL}/publish#classroom-publication">
                     <input type="hidden" name="form_token" value="{escape(session.form_token)}">
@@ -1092,6 +1136,7 @@ def _render_classroom_calendar(
                                value="{escape(course_id if course_id not in course_options else '')}">
                         <small>Se compilato, viene usato questo ID.</small>
                     </label>
+                    {drive_picker}
                     <button type="submit">Pubblica materiale</button>
                 </form>
             """
