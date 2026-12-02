@@ -1028,7 +1028,8 @@ def _render_classroom_calendar(
                 if values is None and key.casefold() == "rosso":
                     fields["calendar_id"] = calendar
                 name = str(course[name_index]).strip() if name_index is not None and name_index < len(course) else ""
-                calendar_options.setdefault(calendar, name or key)
+                label = f"{name} ({key})" if name and name.casefold() != key.casefold() else key
+                calendar_options.setdefault(calendar, label)
             if course_index is not None and course_index < len(course):
                 course_id = str(course[course_index]).strip()
                 if course_id:
