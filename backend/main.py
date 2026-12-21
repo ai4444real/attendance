@@ -52,6 +52,7 @@ from backend.attendance_app.services import (
     AttendanceManualPresenceService,
     AttendanceReviewActionService,
     _apply_identity_alias_maps,
+    _group_by_compatible_identity,
     _load_identity_alias_maps,
 )
 from backend.db.attendance_draft_import_repository import PostgresAttendanceDraftImportRepository
@@ -3562,14 +3563,34 @@ async def attendance_school_courses():
 def attendance_absence_overview():
     repository = PostgresAttendanceDraftQueryRepository()
     courses = repository.list_school_course_overview()
-    students_by_course = {}
-    participation = {"presente", "prima_meta", "seconda_meta"}
+    recent_lessons = {course.course_name: course.lessons[-20:] for course in courses}
+    recent_ids = {lesson.lesson_id for lessons in recent_lessons.values() for lesson in lessons}
+    name_aliases, email_aliases = _load_identity_alias_maps(PostgresAttendanceIdentityAliasRepository())
+    records_by_course = {}
     for record in repository.list_school_attendance_records():
-        name = record.canonical_full_name.strip()
-        key = (name.lower(), (record.email or "").strip().lower())
-        students = students_by_course.setdefault(record.course_name, {})
-        student = students.setdefault(key, {"name": name, "statuses": {}})
-        student["statuses"][record.lesson_id] = record.final_presence_status
+        if record.lesson_id not in recent_ids:
+            continue
+        name, email = _apply_identity_alias_maps(
+            record.canonical_full_name, record.email, name_aliases, email_aliases,
+        )
+        records_by_course.setdefault(record.course_name, []).append((name, email, record))
+
+    status_rank = {"assente": 0, "prima_meta": 1, "seconda_meta": 2, "presente": 3}
+    students_by_course = {}
+    for course_name, records in records_by_course.items():
+        groups = _group_by_compatible_identity(
+            records, full_name_getter=lambda item: item[0], email_getter=lambda item: item[1],
+        )
+        students = students_by_course.setdefault(course_name, [])
+        for group in groups.values():
+            statuses = {}
+            for _, _, record in group:
+                status = record.final_presence_status
+                previous = statuses.get(record.lesson_id, "assente")
+                if status_rank[status] >= status_rank[previous]:
+                    statuses[record.lesson_id] = status
+            if any(status != "assente" for status in statuses.values()):
+                students.append({"name": group[0][0], "statuses": statuses})
 
     return JSONResponse(
         {"courses": [
@@ -3577,12 +3598,9 @@ def attendance_absence_overview():
                 "name": course.course_name,
                 "lessons": [
                     {"id": lesson.lesson_id, "date": lesson.lesson_date, "topic": lesson.topic}
-                    for lesson in course.lessons
+                    for lesson in recent_lessons[course.course_name]
                 ],
-                "students": [
-                    student for student in students_by_course.get(course.course_name, {}).values()
-                    if participation.intersection(student["statuses"].values())
-                ],
+                "students": students_by_course.get(course.course_name, []),
             }
             for course in courses
         ]},
