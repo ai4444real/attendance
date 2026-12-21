@@ -52,8 +52,8 @@ from backend.attendance_app.services import (
     AttendanceManualPresenceService,
     AttendanceReviewActionService,
     _apply_identity_alias_maps,
-    _group_by_compatible_identity,
     _load_identity_alias_maps,
+    _normalize_identity_key,
 )
 from backend.db.attendance_draft_import_repository import PostgresAttendanceDraftImportRepository
 from backend.db.attendance_identity_repository import PostgresAttendanceIdentityRepository
@@ -3562,51 +3562,58 @@ async def attendance_school_courses():
 @app.get("/api/attendance/absences")
 def attendance_absence_overview():
     repository = PostgresAttendanceDraftQueryRepository()
-    courses = sorted(
-        repository.list_school_course_overview(),
-        key=lambda course: course.lessons[-1].lesson_date if course.lessons else "",
+    def is_optional(label: str | None) -> bool:
+        name = " ".join(re.findall(r"\w+", (label or "").casefold().replace("_", " ")))
+        return bool(re.match(r"^(?:sabato in pratica|riunione assistenti)\b", name)) or bool(
+            re.fullmatch(r"sabato(?: \d+)*", name)
+        )
+
+    recent_lessons = {}
+    for course in repository.list_school_course_overview():
+        if is_optional(course.course_name):
+            continue
+        lessons = [
+            lesson for lesson in course.lessons
+            if not is_optional(lesson.topic) and not is_optional(lesson.planned_event_title)
+        ]
+        if lessons:
+            recent_lessons[course.course_name] = lessons[-20:]
+    course_names = sorted(
+        recent_lessons,
+        key=lambda name: recent_lessons[name][-1].lesson_date,
         reverse=True,
     )
-    recent_lessons = {course.course_name: course.lessons[-20:] for course in courses}
     recent_ids = {lesson.lesson_id for lessons in recent_lessons.values() for lesson in lessons}
     name_aliases, email_aliases = _load_identity_alias_maps(PostgresAttendanceIdentityAliasRepository())
-    records_by_course = {}
+    status_rank = {"assente": 0, "prima_meta": 1, "seconda_meta": 2, "presente": 3}
+    students_by_course = {}
     for record in repository.list_school_attendance_records():
         if record.lesson_id not in recent_ids:
             continue
-        name, email = _apply_identity_alias_maps(
+        name, _ = _apply_identity_alias_maps(
             record.canonical_full_name, record.email, name_aliases, email_aliases,
         )
-        records_by_course.setdefault(record.course_name, []).append((name, email, record))
-
-    status_rank = {"assente": 0, "prima_meta": 1, "seconda_meta": 2, "presente": 3}
-    students_by_course = {}
-    for course_name, records in records_by_course.items():
-        groups = _group_by_compatible_identity(
-            records, full_name_getter=lambda item: item[0], email_getter=lambda item: item[1],
-        )
-        students = students_by_course.setdefault(course_name, [])
-        for group in groups.values():
-            statuses = {}
-            for _, _, record in group:
-                status = record.final_presence_status
-                previous = statuses.get(record.lesson_id, "assente")
-                if status_rank[status] >= status_rank[previous]:
-                    statuses[record.lesson_id] = status
-            if any(status != "assente" for status in statuses.values()):
-                students.append({"name": group[0][0], "statuses": statuses})
+        students = students_by_course.setdefault(record.course_name, {})
+        student = students.setdefault(_normalize_identity_key(name), {"name": name, "statuses": {}})
+        statuses = student["statuses"]
+        status = record.final_presence_status
+        if status_rank[status] >= status_rank[statuses.get(record.lesson_id, "assente")]:
+            statuses[record.lesson_id] = status
 
     return JSONResponse(
         {"courses": [
             {
-                "name": course.course_name,
+                "name": course_name,
                 "lessons": [
                     {"id": lesson.lesson_id, "date": lesson.lesson_date, "topic": lesson.topic}
-                    for lesson in recent_lessons[course.course_name]
+                    for lesson in recent_lessons[course_name]
                 ],
-                "students": students_by_course.get(course.course_name, []),
+                "students": [
+                    student for student in students_by_course.get(course_name, {}).values()
+                    if any(status != "assente" for status in student["statuses"].values())
+                ],
             }
-            for course in courses
+            for course_name in course_names
         ]},
         headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
