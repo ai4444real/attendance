@@ -3562,7 +3562,11 @@ async def attendance_school_courses():
 @app.get("/api/attendance/absences")
 def attendance_absence_overview():
     repository = PostgresAttendanceDraftQueryRepository()
-    courses = repository.list_school_course_overview()
+    courses = sorted(
+        repository.list_school_course_overview(),
+        key=lambda course: course.lessons[-1].lesson_date if course.lessons else "",
+        reverse=True,
+    )
     recent_lessons = {course.course_name: course.lessons[-20:] for course in courses}
     recent_ids = {lesson.lesson_id for lessons in recent_lessons.values() for lesson in lessons}
     name_aliases, email_aliases = _load_identity_alias_maps(PostgresAttendanceIdentityAliasRepository())
