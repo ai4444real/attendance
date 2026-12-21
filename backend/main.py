@@ -2387,6 +2387,10 @@ async def attendance_home():
                     <h2>Analisi scuola</h2>
                     <p>Consulta i dati ufficiali già consolidati: tabella presenze, filtri per corso e studente, riepilogo dei totali.</p>
                 </a>
+                <a class="card" href="/attendance/absences">
+                    <h2>Assenze</h2>
+                    <p>Scorri le presenze per studente e individua chi manca da almeno tre lezioni consecutive.</p>
+                </a>
                 <a class="card" href="/attendance/aliases">
                     <span class="card-label">Supporto</span>
                     <h2>Alias identità</h2>
@@ -2488,6 +2492,15 @@ async def attendance_lessons():
     return FileResponse(
         ATTENDANCE_LESSONS_FILE,
         headers={"Cache-Control": "no-store, no-cache, must-revalidate"}
+    )
+
+
+@app.get("/attendance/absences")
+@app.get("/attendance/absences/")
+async def attendance_absences():
+    return FileResponse(
+        os.path.join(ATTENDANCE_STATIC_DIR, "attendance-absences.html"),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
 
 
@@ -3541,6 +3554,38 @@ async def attendance_school_courses():
                 for course in courses
             ],
         },
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
+@app.get("/api/attendance/absences")
+def attendance_absence_overview():
+    repository = PostgresAttendanceDraftQueryRepository()
+    courses = repository.list_school_course_overview()
+    students_by_course = {}
+    participation = {"presente", "prima_meta", "seconda_meta"}
+    for record in repository.list_school_attendance_records():
+        name = record.canonical_full_name.strip()
+        key = (name.lower(), (record.email or "").strip().lower())
+        students = students_by_course.setdefault(record.course_name, {})
+        student = students.setdefault(key, {"name": name, "statuses": {}})
+        student["statuses"][record.lesson_id] = record.final_presence_status
+
+    return JSONResponse(
+        {"courses": [
+            {
+                "name": course.course_name,
+                "lessons": [
+                    {"id": lesson.lesson_id, "date": lesson.lesson_date, "topic": lesson.topic}
+                    for lesson in course.lessons
+                ],
+                "students": [
+                    student for student in students_by_course.get(course.course_name, {}).values()
+                    if participation.intersection(student["statuses"].values())
+                ],
+            }
+            for course in courses
+        ]},
         headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
 

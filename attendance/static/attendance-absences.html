@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Assenze · Attendance</title>
+    <link rel="stylesheet" href="/assets/styles/brand.css">
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; background: var(--brand-surface); color: var(--brand-ink); font: 15px system-ui, sans-serif; }
+        a { color: #155e75; }
+        .page { max-width: 1440px; margin: auto; padding: 24px 16px 56px; }
+        nav, .legend { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }
+        h1 { margin: 18px 0 8px; font-size: 2rem; }
+        .legend { list-style: none; padding: 0; margin: 16px 0 24px; font-size: .9rem; }
+        .legend li { display: inline-flex; align-items: center; gap: 6px; }
+        .course { padding: 16px; margin-bottom: 16px; background: white; border: 1px solid var(--brand-border); border-radius: 14px; }
+        .course h2 { margin: 0 0 10px; font-size: 1.15rem; }
+        .scroll { overflow-x: auto; }
+        table { border-collapse: separate; border-spacing: 0; text-align: center; }
+        th, td { border-bottom: 1px solid var(--brand-border); padding: 0; }
+        th:first-child { position: sticky; left: 0; z-index: 1; background: #fff; padding: 5px 10px 5px 0; text-align: left; }
+        th[scope="row"] { min-width: 9rem; width: 16rem; overflow-wrap: anywhere; font-size: .88rem; font-weight: 600; }
+        th[scope="col"]:not(:first-child) { color: var(--brand-muted); font-size: .68rem; font-weight: 600; }
+        th[scope="col"]:not(:first-child) span { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); padding: 4px 0; }
+        .lesson-link { display: grid; width: 23px; height: 26px; place-items: center; border-radius: 4px; }
+        .lesson-link:hover { background: var(--brand-surface); }
+        .lesson-link:focus-visible { outline: 2px solid #155e75; outline-offset: -2px; }
+        .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #b42318; }
+        .dot.presente { background: #157347; }
+        .dot.prima_meta { background: #0f4c81; }
+        .dot.seconda_meta { background: #946200; }
+        .callout { display: block; color: #b42318; font-size: .78rem; font-weight: 650; }
+    </style>
+    <script src="/attendance/static/js/attendance-absences.js" defer></script>
+</head>
+<body>
+    <main class="page">
+        <nav aria-label="Attendance">
+            <a href="/attendance">Attendance</a>
+            <a href="/attendance/lessons">Lezioni importate</a>
+            <a href="/attendance/school">Analisi scuola</a>
+        </nav>
+        <h1>Assenze</h1>
+        <p>Lezioni ufficiali dalla più vecchia alla più recente. Tre assenze consecutive alla fine del percorso segnalano uno studente da chiamare.</p>
+        <ul class="legend" aria-label="Legenda presenze">
+            <li><span class="dot presente" aria-hidden="true"></span> Presente</li>
+            <li><span class="dot prima_meta" aria-hidden="true"></span> Prima metà</li>
+            <li><span class="dot seconda_meta" aria-hidden="true"></span> Seconda metà</li>
+            <li><span class="dot assente" aria-hidden="true"></span> Assente o senza presenza registrata</li>
+        </ul>
+        <p id="absences-status" role="status">Caricamento delle presenze…</p>
+        <div id="absences-courses"></div>
+    </main>
+</body>
+</html>
