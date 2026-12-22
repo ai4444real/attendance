@@ -32,8 +32,14 @@
         .dot.prima_meta { background: #54b9ef; border: 1px solid #247aa8; }
         .dot.seconda_meta { background: #f4c430; border: 1px solid #9e7300; }
         .callout { display: block; color: #b42318; font-size: .78rem; font-weight: 650; }
+        .visibility-filter { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 16px; }
+        .visibility-filter select, .visibility-button { font: inherit; color: inherit; background: #fff; border: 1px solid var(--brand-border); border-radius: 5px; }
+        .visibility-filter select { padding: 4px 8px; }
+        .student-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+        .visibility-button { cursor: pointer; padding: 2px 6px; font-size: .78rem; flex-shrink: 0; }
+        .visibility-button:hover { background: var(--brand-surface); }
     </style>
-    <script src="/attendance/static/js/attendance-absences.js" defer></script>
+    <script src="/attendance/static/js/attendance-absences.js?v=2" defer></script>
 </head>
 <body>
     <main class="page">
@@ -50,6 +56,13 @@
             <li><span class="dot seconda_meta" aria-hidden="true"></span> Seconda metà</li>
             <li><span class="dot assente" aria-hidden="true"></span> Assente o senza presenza registrata</li>
         </ul>
+        <label class="visibility-filter">Mostra
+            <select id="absences-visibility" autocomplete="off" disabled>
+                <option value="visible" selected>Visibili</option>
+                <option value="hidden">Non visibili</option>
+                <option value="all">Tutti</option>
+            </select>
+        </label>
         <p id="absences-status" role="status">Caricamento delle presenze…</p>
         <div id="absences-courses"></div>
     </main>

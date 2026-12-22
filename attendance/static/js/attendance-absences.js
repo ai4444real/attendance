@@ -1,6 +1,16 @@
 (() => {
     const container = document.getElementById('absences-courses');
     const notice = document.getElementById('absences-status');
+    const visibility = document.getElementById('absences-visibility');
+    const storageKey = 'attendance.absences.hidden-students';
+    let courses = [];
+    let hiddenStudents = new Set();
+    try {
+        const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
+        if (Array.isArray(saved)) hiddenStudents = new Set(saved);
+    } catch {
+        // A missing or invalid saved preference starts with all rows visible.
+    }
     const labels = {
         presente: 'Presente',
         prima_meta: 'Prima metà',
@@ -14,15 +24,28 @@
         return node;
     }
 
-    function renderCourse(course) {
+    function studentKey(course, student) {
+        return JSON.stringify([course.name, student.name.trim().toLocaleLowerCase('it').replace(/\s+/g, ' ')]);
+    }
+
+    function render() {
+        const sections = [];
+        for (const course of courses) {
+            const students = course.students.filter(student => {
+                const hidden = hiddenStudents.has(studentKey(course, student));
+                return visibility.value === 'all' || hidden === (visibility.value === 'hidden');
+            });
+            if (students.length) sections.push(renderCourse(course, students));
+        }
+        container.replaceChildren(...sections);
+        notice.textContent = sections.length ? '' : 'Nessuno studente in questa vista.';
+        notice.hidden = sections.length > 0;
+    }
+
+    function renderCourse(course, students) {
         const section = element('section');
         section.className = 'course';
         section.append(element('h2', course.name));
-        if (!course.students.length) {
-            section.append(element('p', 'Nessuno studente con almeno una presenza.'));
-            return section;
-        }
-
         const scroll = element('div');
         scroll.className = 'scroll';
         const table = element('table');
@@ -40,11 +63,38 @@
         }
 
         const body = table.createTBody();
-        const students = [...course.students].sort((a, b) => a.name.localeCompare(b.name, 'it'));
+        students.sort((a, b) => a.name.localeCompare(b.name, 'it'));
         for (const student of students) {
             const row = body.insertRow();
-            const name = element('th', student.name);
+            const name = element('th');
             name.scope = 'row';
+            const heading = element('div');
+            heading.className = 'student-heading';
+            const label = element('span', student.name);
+            const key = studentKey(course, student);
+            const hidden = hiddenStudents.has(key);
+            const action = element('button', hidden ? 'Ripristina' : '×');
+            action.type = 'button';
+            action.className = 'visibility-button';
+            action.title = (hidden ? 'Ripristina ' : 'Nascondi ') + student.name + ' in ' + course.name;
+            action.setAttribute('aria-label', action.title);
+            action.addEventListener('click', () => {
+                const updated = new Set(hiddenStudents);
+                if (hidden) updated.delete(key);
+                else updated.add(key);
+                try {
+                    localStorage.setItem(storageKey, JSON.stringify([...updated]));
+                } catch {
+                    notice.textContent = 'Impossibile salvare la visibilità in questo browser.';
+                    notice.hidden = false;
+                    return;
+                }
+                hiddenStudents = updated;
+                render();
+                visibility.focus({preventScroll: true});
+            });
+            heading.append(label, action);
+            name.append(heading);
             row.append(name);
             let streak = 0;
             for (const lesson of course.lessons) {
@@ -80,14 +130,15 @@
         try {
             const response = await fetch('/api/attendance/absences', {cache: 'no-store'});
             if (!response.ok) throw new Error('Impossibile caricare le presenze ufficiali.');
-            const {courses} = await response.json();
-            container.replaceChildren(...courses.map(renderCourse));
-            notice.textContent = courses.length ? '' : 'Nessun corso con lezioni ufficiali.';
-            notice.hidden = Boolean(courses.length);
+            ({courses} = await response.json());
+            visibility.value = 'visible';
+            visibility.disabled = false;
+            render();
         } catch {
             notice.textContent = 'Impossibile caricare le presenze ufficiali. Ricarica la pagina per riprovare.';
         }
     }
 
+    visibility.addEventListener('change', render);
     load();
 })();
