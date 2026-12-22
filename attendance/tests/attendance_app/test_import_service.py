@@ -2664,7 +2664,7 @@ class AttendanceLessonIdentityRebuildServiceTest(unittest.TestCase):
                     id=7599,
                     participant_key="local-assignment:7599:a.martinelli@betacom.ch",
                     canonical_full_name="Alessandro Martinelli",
-                    raw_full_name="Alessandro Martinelli",
+                    raw_full_name="Alessandro M.",
                     email="a.martinelli@betacom.ch",
                     segment_count=1,
                     minutes_first_half=21.1,
@@ -2681,7 +2681,7 @@ class AttendanceLessonIdentityRebuildServiceTest(unittest.TestCase):
                         "segments": [["2025-06-17T17:04:53+00:00", "2025-06-17T17:30:05+00:00"]],
                         "identity_sources": [
                             {
-                                "raw_full_name": "Alessandro Martinelli",
+                                "raw_full_name": "Alessandro M.",
                                 "email": "",
                                 "segments": [["2025-06-17T17:04:53+00:00", "2025-06-17T17:30:05+00:00"]],
                             }
@@ -2694,7 +2694,7 @@ class AttendanceLessonIdentityRebuildServiceTest(unittest.TestCase):
         query = FakeAttendanceDraftQueryRepository(lesson)
         query.source_segments = [
             DraftLessonSourceSegment(
-                observed_full_name="Alessandro Martinelli",
+                observed_full_name="Alessandro M.",
                 observed_email=None,
                 join_time="2025-06-17T17:04:53+00:00",
                 leave_time="2025-06-17T17:30:05+00:00",
@@ -2713,7 +2713,7 @@ class AttendanceLessonIdentityRebuildServiceTest(unittest.TestCase):
         self.assertIsNotNone(mutation.last_identity_rebuild)
         participants = mutation.last_identity_rebuild["participants"]
         self.assertEqual(1, len(participants))
-        self.assertEqual("a.martinelli@betacom.ch", participants[0]["participant_key"])
+        self.assertEqual("local-assignment:7599:a.martinelli@betacom.ch", participants[0]["participant_key"])
         self.assertEqual("Alessandro Martinelli", participants[0]["canonical_full_name"])
         self.assertEqual("a.martinelli@betacom.ch", participants[0]["email"])
         self.assertGreater(participants[0]["total_minutes"], 0)

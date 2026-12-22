@@ -1869,6 +1869,7 @@ class AttendanceLessonIdentityRebuildService:
             forced_identity_pairs=self._build_forced_identity_pairs(lesson, forced_merge),
             forced_canonical_full_name=(forced_merge or {}).get("canonical_full_name"),
             forced_canonical_email=(forced_merge or {}).get("canonical_email"),
+            local_assignments=self._local_rebuild_assignments(lesson),
         )
         action_sequence = sorted(lesson.review_actions, key=lambda item: (item.created_at, item.id))
 
@@ -1961,11 +1962,14 @@ class AttendanceLessonIdentityRebuildService:
             metadata["last_name"] = last_name
             metadata["canonicalized_by_identity_alias"] = canonical_full_name != (raw_full_name or canonical_full_name)
             metadata["rebuilt_from_identity_aliases"] = True
+            participant_key = (canonical_email or canonical_full_name).strip().lower()
+            if any(self._is_local_assignment_participant(participant) for participant in participants):
+                participant_key = f"local-assignment:{survivor.id}:{participant_key}"
             rebuilt_participants.append(
                 {
                     "survivor_id": survivor.id,
                     "obsolete_ids": obsolete_ids,
-                    "participant_key": (canonical_email or canonical_full_name).strip().lower(),
+                    "participant_key": participant_key,
                     "canonical_full_name": canonical_full_name,
                     "raw_full_name": raw_full_name,
                     "email": canonical_email,
@@ -2000,6 +2004,21 @@ class AttendanceLessonIdentityRebuildService:
             participants=rebuilt_participants,
         )
         return self._query_repository.get_lesson_detail(lesson_id)
+
+    def _local_rebuild_assignments(self, lesson: DraftLessonView) -> dict[tuple[str, str], tuple[str, str | None]]:
+        assignments = {}
+        for participant in lesson.participants:
+            if not self._is_local_assignment_participant(participant):
+                continue
+            target = (participant.canonical_full_name, participant.email)
+            for source in _get_identity_sources(participant):
+                name = str(source.get("raw_full_name") or participant.raw_full_name or "").strip().casefold()
+                email = str(source.get("email") or "").strip().casefold()
+                key = (name, email)
+                if key in assignments and assignments[key] != target:
+                    raise ValueError("Lo stesso partecipante di origine ha più assegnazioni locali.")
+                assignments[key] = target
+        return assignments
 
     def _match_aggregated_records(
         self,
@@ -2257,6 +2276,12 @@ class AttendanceLessonIdentityRebuildService:
                 "canonical_full_name": canonical_full_name,
                 "canonical_email": canonical_email,
             }
+        if self._is_local_assignment_participant(participant):
+            return {
+                "participant_key": (participant.email or participant.canonical_full_name).strip().lower(),
+                "canonical_full_name": participant.canonical_full_name,
+                "canonical_email": participant.email,
+            }
         primary_source = _get_identity_sources(participant)[0]
         source_name = str(primary_source.get("raw_full_name") or participant.raw_full_name or participant.canonical_full_name).strip()
         source_email_value = primary_source.get("email") if "email" in primary_source else participant.email
@@ -2269,12 +2294,6 @@ class AttendanceLessonIdentityRebuildService:
             name_alias_map,
             email_alias_map,
         )
-        if self._is_local_assignment_participant(participant):
-            return {
-                "participant_key": (canonical_email or "").strip().lower() or canonical_full_name.lower(),
-                "canonical_full_name": participant.canonical_full_name,
-                "canonical_email": participant.email,
-            }
         return {
             "participant_key": (canonical_email or "").strip().lower() or canonical_full_name.lower(),
             "canonical_full_name": canonical_full_name,
@@ -2641,15 +2660,19 @@ def _aggregate_source_segments_by_final_identity(
     forced_identity_pairs: set[tuple[str, str]],
     forced_canonical_full_name: str | None,
     forced_canonical_email: str | None,
+    local_assignments: dict[tuple[str, str], tuple[str, str | None]] | None = None,
 ) -> dict[str, dict]:
     target_tz = effective_start.tzinfo
     canonical_segments: list[dict] = []
     for source_segment in source_segments:
         source_name = (source_segment.observed_full_name or "").strip()
         source_email = (source_segment.observed_email or "").strip()
-        if (source_name.casefold(), source_email.casefold()) in forced_identity_pairs:
+        source_key = (source_name.casefold(), source_email.casefold())
+        if source_key in forced_identity_pairs:
             canonical_full_name = forced_canonical_full_name or source_name
             canonical_email = forced_canonical_email or source_email or None
+        elif local_assignments and source_key in local_assignments:
+            canonical_full_name, canonical_email = local_assignments[source_key]
         else:
             canonical_full_name, canonical_email = _apply_identity_alias_maps(
                 source_name,
